@@ -41,6 +41,12 @@ impl Convex {
         }
     }
 
+    /// The same shape turned another way (a moving body turns its colliders every step).
+    pub fn with_rotation(mut self, rotation: Quat) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
     pub fn center(&self) -> Vec3 {
         self.position
     }

@@ -4,10 +4,12 @@
 //! - raycast.rs  shooting a ray at the colliders
 //! - convex.rs   a collider as a solid that can say which of its points is farthest in a direction
 //! - gjk.rs      do two solids overlap, how deep, and which way to push them apart
+//! - manifold.rs where two overlapping solids touch (several contact points)
 //! - sim.rs      the physics world: gravity, collisions, friction, bounce, triggers and events
 
 pub mod convex;
 pub mod gjk;
+pub mod manifold;
 pub mod raycast;
 pub mod sim;
 pub mod world;

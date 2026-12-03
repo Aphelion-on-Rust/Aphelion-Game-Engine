@@ -5,7 +5,7 @@ use flux_engine::mivc::{Controller, Model};
 use flux_engine::physics::{PhysicsEvent, PhysicsEventKind, PhysicsSettings, PhysicsWorld};
 use flux_engine::scene::transform::world_matrix;
 use flux_engine::scene::{query, ComponentData, SceneController, SceneData, SceneModel};
-use flux_grp::glam::Mat4;
+use flux_grp::glam::{EulerRot, Mat4, Quat};
 
 pub struct PlayController;
 
@@ -91,10 +91,10 @@ impl PlayController {
         events
     }
 
-    /// Writes where the bodies are into the Transforms. The world gives positions in the world, a Transform
-    /// wants a position inside its parent.
+    /// Writes where the bodies are, and how they are turned, into the Transforms. The world gives positions and
+    /// turns in the world, a Transform wants them inside its parent. A Transform turns by Euler angles in degrees.
     fn apply_positions(&self, scene: &mut SceneModel, world: &PhysicsWorld) {
-        for (object, position) in world.positions() {
+        for (object, position, rotation) in world.poses() {
             let objects = &scene.data().objects;
             let Some(found) = query::find_object(objects, &object) else {
                 continue;
@@ -106,9 +106,17 @@ impl PlayController {
             let component = transform.id;
             let parent = found.parent.and_then(|parent| world_matrix(objects, &parent)).unwrap_or(Mat4::IDENTITY);
             let local = parent.inverse().transform_point3(position);
+            let parent_turn = if parent.to_scale_rotation_translation().0.min_element().abs() > 1e-6 { parent.to_scale_rotation_translation().1 } else { Quat::IDENTITY };
+            let (turn_y, turn_x, turn_z) = (parent_turn.inverse() * rotation).to_euler(EulerRot::YXZ);
+            let (turn_x, turn_y, turn_z) = (turn_x.to_degrees(), turn_y.to_degrees(), turn_z.to_degrees());
             let unchanged = match &transform.data {
                 ComponentData::Transform(current) => {
-                    (current.position.x - local.x).abs() < 1e-6 && (current.position.y - local.y).abs() < 1e-6 && (current.position.z - local.z).abs() < 1e-6
+                    (current.position.x - local.x).abs() < 1e-6
+                        && (current.position.y - local.y).abs() < 1e-6
+                        && (current.position.z - local.z).abs() < 1e-6
+                        && (current.rotation.x - turn_x).abs() < 1e-4
+                        && (current.rotation.y - turn_y).abs() < 1e-4
+                        && (current.rotation.z - turn_z).abs() < 1e-4
                 }
                 _ => true,
             };
@@ -120,6 +128,7 @@ impl PlayController {
             let _ = SceneController.update_component(scene, &object, component, |data| {
                 if let ComponentData::Transform(transform) = data {
                     transform.position = SceneVec3::new(local.x, local.y, local.z);
+                    transform.rotation = SceneVec3::new(turn_x, turn_y, turn_z);
                 }
             });
         }
@@ -286,5 +295,37 @@ mod tests {
         let text = describe(scene.data(), &PhysicsEvent { kind: PhysicsEventKind::TriggerEnter, a: ball, b: zone });
 
         assert_eq!(text, "Trigger enter: Ball / Zone");
+    }
+
+    #[test]
+    fn a_tilted_cube_falls_over_in_the_scene_and_its_rotation_is_written_into_the_transform() {
+        let (mut scene, _ids, cube) = scene_with_physics();
+        let component = query::find_object(&scene.data().objects, &cube).unwrap().components[0].id;
+
+        SceneController
+            .update_component(&mut scene, &cube, component, |data| {
+                if let ComponentData::Transform(transform) = data {
+                    transform.rotation = SceneVec3::new(0.0, 0.0, 30.0);
+                }
+            })
+            .unwrap();
+
+        let mut play = PlayModel::default();
+        let mut world = PlayController.start(&mut play, &scene);
+
+        play_for(&PlayController, &mut play, &mut scene, &mut world, 4.0);
+
+        let found = query::find_object(&scene.data().objects, &cube).unwrap();
+
+        match &found.components[0].data {
+            ComponentData::Transform(transform) => {
+                // Lying flat on a face: turned by a multiple of 90 degrees around Z (and not at all around the others).
+                let flat = ((transform.rotation.z % 90.0) + 90.0) % 90.0;
+
+                assert!(flat < 2.0 || flat > 88.0, "turned {:?}", transform.rotation);
+                assert!(transform.rotation.x.abs() < 2.0 && transform.rotation.y.abs() < 2.0, "{:?}", transform.rotation);
+            }
+            other => panic!("expected a transform, got {other:?}"),
+        }
     }
 }

@@ -11,8 +11,8 @@ live). Press **Stop** and the scene is put back exactly as it was.
 - Every screen frame the game is moved forward by the time the frame took, in fixed steps of 1/60 s, so the physics
   behaves the same on a fast and a slow screen. If a frame takes too long (more than 5 steps), the game slows down
   instead of freezing.
-- After each frame the new positions of the bodies are written into the Transforms. A Transform holds a position inside
-  its parent, so the world position is converted back (an object that moves under a parent works).
+- After each frame the new positions and rotations of the bodies are written into the Transforms. A Transform holds a
+  position and rotation inside its parent, so the world values are converted back (an object that moves under a parent works).
 - **Pause** freezes the game. **Resume** continues.
 - **Stop** brings the saved copy back. Anything that happened while playing is gone.
 

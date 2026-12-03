@@ -22,6 +22,52 @@ or run yet. The tests are written, not run. The first `cargo check` and `cargo t
 
 ---
 
+## v0.1.6-alpha (2026-11-20)
+
+Step 8d: bodies turn. Boxes tip over and settle flat, balls roll, and a hit away from the middle makes things spin.
+
+### Ticket index
+
+- [PR] Step 8d: Turning bodies and contact points
+- [REFACTOR] The physics world keeps each collider's place inside its body
+
+### Tickets
+
+#### [PR] Step 8d: Turning bodies and contact points
+- **Labels:** `feature`, `engine`, `editor`
+- **Date:** 2026-11-20
+- **Description:** Dynamic bodies get a rotation, an angular velocity and an inertia, and every touching pair gets several contact points, so pushes can turn bodies.
+
+**Changes**
+- **engine:** bodies turn: rotation, angular velocity (`rotation`, `angular_velocity`, `set_angular_velocity`, `poses`), angular damping, and `lock_rotation` (a body that can't turn). The Body3D fields `angular_damping` and `lock_rotation` are now used.
+- **engine:** inertia from the solid colliders of a body: the mass is shared by volume, and each shape's own inertia plus the parallel axis rule for shapes away from the center. A capsule and a prism are treated as cylinders.
+- **engine:** `manifold` module: up to 8 contact points per touching pair, found from farthest points in directions leaning away from the push direction (a box face gives its four corners, an edge gives two points, a ball gives one).
+- **engine:** the contact solver works at each contact point: normal impulse, bounce and friction now include the turning, with impulses added up over the iterations so they never pull bodies together.
+- **engine:** a body's colliders keep their place inside the body, so raycasts, trigger checks and collisions use the real turned position.
+- **editor:** in Play mode the rotation is written into the Transform (Euler angles in degrees, inside the parent).
+
+**Tests**
+- **engine:** inertia of a cube and a ball and of colliders far from the center, a tilted box falls over and lies flat, a sliding ball starts to roll, a hit above the middle makes a box spin, locked rotation, a body spinning by its angular velocity, static bodies don't turn and the poses list, raycasts against a turned body.
+- **engine:** contact points: a box on the floor (four corners, either shape first), a box on its edge (two points), a ball (one point), every pair of the five shapes.
+- **editor:** a tilted cube falls over in the scene and its rotation is written into the Transform.
+
+**Docs**
+- `docs/PHYSICS.md` (turning, inertia, contact points, limits), `docs/PLAY_MODE.md`.
+
+**Known issues**
+- The origin of an object is treated as its center of mass, so a body with colliders off to one side does not balance on its true center.
+- No sleeping: a resting stack stays still but is still calculated every step. A tall stack of boxes may slowly wobble.
+- No gyroscopic effects (a fast spinning body does not wobble) and no continuous collision for very fast bodies.
+- A capsule and a prism use the inertia of a cylinder, which is close but not exact.
+- Kinematic bodies can't be turned by the physics, and `set_angular_velocity` does nothing for them.
+
+#### [REFACTOR] The physics world keeps each collider's place inside its body
+- **Labels:** `refactor`, `engine`
+- **Done in:** Step 8d (Turning bodies and contact points)
+- **Description:** A body used to remember where its colliders were as a fixed offset in the world. Now each collider keeps its offset and turn inside the body, and its place in the world is worked out from the body's current position and rotation. `add_body` takes the body's rotation, and `Convex` can be turned (`with_rotation`).
+
+---
+
 ## v0.1.5-alpha (2026-11-20)
 
 Step 8c: Play mode. Press Play and the physics runs on your scene, press Stop and everything is put back.

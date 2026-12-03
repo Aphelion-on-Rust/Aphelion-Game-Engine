@@ -1,8 +1,8 @@
 # Physics
 
-Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**.
+Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**.
 Step 8c connects it to the editor: press Play to see it (`docs/PLAY_MODE.md`).
-Still to come: 2D physics, joints, the character controller.
+Still to come: 2D physics, joints, the character controller, wheels.
 
 ## Components
 
@@ -22,7 +22,7 @@ Shapes stand along the Y axis.
 
 **Body3D** makes an object a physical thing: `kind` (`Dynamic` is moved by forces, `Kinematic` only by code but
 pushes others, `Static` never moves), `mass`, `gravity_scale`, `linear_damping`, `angular_damping`,
-`lock_rotation`. The physics world (8b) uses `kind`, `mass`, `gravity_scale` and `linear_damping`.
+`lock_rotation`. The physics world uses all of them.
 
 The Create menu has three ready-made objects: **Physics Cube**, **Physics Sphere** and **Floor**.
 
@@ -31,7 +31,7 @@ The Create menu has three ready-made objects: **Physics Cube**, **Physics Sphere
 `PhysicsWorld::from_scene(scene, settings)` builds a world from the active objects that have a Body3D or a collider.
 An object with a collider but no Body3D is **static**. `world.step(dt)` moves time forward and returns the events.
 
-- **Dynamic** bodies fall with gravity (`settings.gravity`, default 0, -9.81, 0), slow down by their damping, and are pushed
+- **Dynamic** bodies turn as well as move (see *Turning* below). They fall with gravity (`settings.gravity`, default 0, -9.81, 0), slow down by their damping, and are pushed
   out of whatever they hit. A lighter body is pushed more than a heavier one.
 - **Kinematic** bodies move only with the velocity you give them (`set_velocity`). Dynamic bodies can't push through
   them and are carried by friction. **Static** bodies never move.
@@ -49,9 +49,28 @@ How two shapes are tested: each shape can say which of its points is farthest in
 GJK and EPA (`gjk.rs`) use that to find out if two shapes overlap and the shortest way to push them apart.
 It works the same for all five shapes and every pair of them.
 
-**Limits of 8b:** bodies move but do not turn (they keep their rotation, so `lock_rotation` is always on for now),
-there is no sleeping, no protection against very fast bodies passing through thin things, and every pair of bodies is
-tested (fine for hundreds of bodies, a faster broad phase comes later). In the editor the world runs in Play mode (`docs/PLAY_MODE.md`).
+## Turning (8d)
+
+Bodies have a rotation and an angular velocity (`rotation()`, `angular_velocity()`, `set_angular_velocity()`).
+
+- **Inertia** says how hard a body is to turn. Each solid collider takes a share of the body's mass by its volume and
+  the body's inertia is worked out from the shapes and where they are (a long thin body is easy to spin along its length
+  and hard to tip). A capsule and a prism are treated as cylinders, which is close enough for a game.
+- **Contact points**: two touching shapes give one push direction (GJK and EPA), but a box lying on the floor touches along
+  its whole bottom. `manifold.rs` finds up to 8 contact points by asking each shape for its farthest points in directions
+  that lean away from the push direction (a box face gives its four corners, a box on its edge gives the two ends of the
+  edge, a ball gives one point).
+- At each contact point a push also **turns** the bodies: a hit above the middle tips a box over, a ball that slides starts
+  to roll (its speed drops to 5/7 and its spin matches), a tilted box falls over and ends up lying flat.
+- `angular_damping` slows spinning. `lock_rotation` makes a body that can't turn. Kinematic and static bodies don't turn.
+- In Play mode the rotation is written into the Transform as Euler angles in degrees, inside the parent like the position.
+
+The origin of an object is treated as its center of mass (colliders that are off to one side are fine for the shape,
+but they do not move the center of mass).
+
+**Limits:** there is no sleeping (a resting stack never freezes, it just stays still), no protection against very fast
+bodies passing through thin things, no gyroscopic effects (a fast spinning body does not wobble), and every pair of
+bodies is tested (fine for hundreds of bodies, a faster broad phase comes later). In the editor the world runs in Play mode (`docs/PLAY_MODE.md`).
 
 ## Scale
 
@@ -80,5 +99,6 @@ Select an object with a collider and its outline is drawn in the Scene view: **g
 - `engine/src/physics/world.rs` colliders in the world
 - `engine/src/physics/raycast.rs` rays against every shape
 - `engine/src/physics/convex.rs`, `gjk.rs` the collision test for every pair of shapes
+- `engine/src/physics/manifold.rs` the contact points
 - `engine/src/physics/sim.rs` the physics world
 - `grp/src/gizmos.rs` the outline lines
