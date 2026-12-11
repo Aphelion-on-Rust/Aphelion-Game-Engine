@@ -32,6 +32,7 @@ macro_rules! named_enum {
 pub mod body;
 pub mod camera;
 pub mod collider;
+pub mod joint;
 pub mod light;
 pub mod mesh_draw;
 pub mod sprite_draw;
@@ -39,6 +40,7 @@ pub mod sprite_draw;
 pub use body::{Body3DData, BodyKind};
 pub use camera::{Projection, ViewCameraData};
 pub use collider::{Collider3DData, ColliderShape};
+pub use joint::{Joint3DData, JointKind};
 pub use light::{LightData, LightKind};
 pub use mesh_draw::{MeshDrawData, PrimitiveMesh};
 pub use sprite_draw::SpriteDrawData;

@@ -1,9 +1,13 @@
 //! Outlines of things that are not drawn but should be seen in the editor, as lines.
-//! Colliders for now: a box, a ball (three circles), a cylinder, a capsule and a prism.
+//! Colliders: a box, a ball (three circles), a cylinder, a capsule and a prism. Joints: a small cross where the
+//! joint holds, a line to where it holds on to the other object, and the axis of a hinge or slider.
 
 use crate::frame::RenderLine;
-use flux_engine::components::ColliderShape;
+use flux_engine::components::{ColliderShape, JointKind};
+use flux_engine::identity::AssetUuid;
 use flux_engine::physics::WorldCollider;
+use flux_engine::scene::transform::world_matrix;
+use flux_engine::scene::{ComponentData, SceneData};
 use glam::Vec3;
 use std::f32::consts::PI;
 
@@ -119,6 +123,49 @@ pub fn collider_lines(collider: &WorldCollider, color: [f32; 4]) -> Vec<RenderLi
     outline.lines
 }
 
+/// The lines that show the joints of the selected objects: a cross at the anchor (yellow), a line to the anchor on the
+/// other side (yellow), and the axis of a hinge or slider (orange).
+pub fn joint_lines(scene: &SceneData, selected: &[AssetUuid]) -> Vec<RenderLine> {
+    let mut lines = Vec::new();
+    let yellow = [1.0, 0.9, 0.2, 1.0];
+    let orange = [1.0, 0.55, 0.1, 1.0];
+    let vector = |v: &flux_engine::math::Vec3| Vec3::new(v.x, v.y, v.z);
+    let mut add = |from: Vec3, to: Vec3, color: [f32; 4]| lines.push(RenderLine { from, to, color });
+
+    for object in scene.objects.iter().filter(|object| selected.contains(&object.uuid)) {
+        let Some(matrix) = world_matrix(&scene.objects, &object.uuid) else {
+            continue;
+        };
+
+        for entry in &object.components {
+            let ComponentData::Joint3D(joint) = &entry.data else {
+                continue;
+            };
+
+            let anchor = matrix.transform_point3(vector(&joint.anchor));
+            let other = match joint.connected {
+                Some(connected) => world_matrix(&scene.objects, &connected)
+                    .map_or(vector(&joint.connected_anchor), |other| other.transform_point3(vector(&joint.connected_anchor))),
+                None => vector(&joint.connected_anchor),
+            };
+
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                add(anchor - axis * 0.1, anchor + axis * 0.1, yellow);
+            }
+
+            add(anchor, other, yellow);
+
+            if matches!(joint.kind, JointKind::Hinge | JointKind::Slider) {
+                let direction = matrix.transform_vector3(vector(&joint.axis)).normalize_or_zero();
+
+                add(anchor - direction * 0.4, anchor + direction * 0.4, orange);
+            }
+        }
+    }
+
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +245,47 @@ mod tests {
         // The box is 2 wide, 4 tall, 6 deep. Turned a quarter around Z, the 2 side becomes the height: 1 above the middle.
         assert!((tallest - 1.0).abs() < 1e-4);
         assert!(lines.iter().all(|line| line.color == [1.0, 0.0, 0.0, 1.0]));
+    }
+
+    // ----- joints -----
+
+    fn scene_with_joint(kind: JointKind, connected_anchor: flux_engine::math::Vec3) -> (flux_engine::scene::SceneModel, AssetUuid) {
+        use flux_engine::components::Joint3DData;
+        use flux_engine::scene::SceneController;
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let object = SceneController.create_object(&mut scene, &mut ids, "Door", None).unwrap();
+        let joint = Joint3DData { kind, connected_anchor, ..Default::default() };
+
+        SceneController.add_component(&mut scene, &mut ids, &object, ComponentData::Joint3D(joint)).unwrap();
+        (scene, object)
+    }
+
+    #[test]
+    fn a_joint_is_drawn_as_a_cross_a_line_and_for_hinges_and_sliders_an_axis() {
+        use flux_engine::mivc::Model;
+
+        let anchor = flux_engine::math::Vec3::new(2.0, 3.0, 4.0);
+
+        for (kind, count) in [(JointKind::Ball, 4), (JointKind::Fixed, 4), (JointKind::Spring, 4), (JointKind::Hinge, 5), (JointKind::Slider, 5)] {
+            let (scene, object) = scene_with_joint(kind, anchor);
+            let lines = joint_lines(scene.data(), &[object]);
+
+            assert_eq!(lines.len(), count, "{kind:?}");
+            // The line to the other side ends at the world point, because there is no connected object.
+            assert!(lines.iter().any(|line| line.to == Vec3::new(2.0, 3.0, 4.0)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_joints_of_the_selected_objects_are_drawn() {
+        use flux_engine::mivc::Model;
+
+        let (scene, object) = scene_with_joint(JointKind::Ball, flux_engine::math::Vec3::ZERO);
+
+        assert!(joint_lines(scene.data(), &[]).is_empty());
+        assert!(joint_lines(scene.data(), &[IdController.new_uuid(&mut IdRegistryModel::default())]).is_empty());
+        assert!(!joint_lines(scene.data(), &[object]).is_empty());
     }
 }

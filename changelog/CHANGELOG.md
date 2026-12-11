@@ -22,6 +22,51 @@ or run yet. The tests are written, not run. The first `cargo check` and `cargo t
 
 ---
 
+## v0.1.7-alpha (2026-11-20)
+
+Step 8e: joints. Fixed, ball, hinge, slider and spring joints between two objects or between an object and the world.
+
+### Ticket index
+
+- [PR] Step 8e: Joints
+- [REFACTOR] A joint to the world is a joint to a hidden static body
+
+### Tickets
+
+#### [PR] Step 8e: Joints
+- **Labels:** `feature`, `engine`, `grp`
+- **Date:** 2026-11-20
+- **Description:** A Joint3D component holds its object to another object or to a point in the world, and the physics world keeps them together.
+
+**Changes**
+- **engine:** `Joint3D` component: kind (Fixed, Ball, Hinge, Slider, Spring), the connected object (empty = a point in the world), anchors, axis, optional limits (degrees for a hinge, meters for a slider), spring stiffness, damping and rest length, and `collide_connected`.
+- **engine:** the component is in the Add Component list and has Inspector fields that show only what its kind uses. A new field helper for references to other objects (the Inspector already had the object picker).
+- **engine:** `PhysicsWorld::add_joint` and `JointParams`. `from_scene` builds the joints of the scene, turning hinge limits from degrees into radians, and gives objects that only have a joint a (static) body.
+- **engine:** Ball joints keep the anchor points together. Fixed joints also keep the turn. Hinges keep the anchors together and the axes lined up, with limits that only push back. Sliders keep the anchors on the axis, lock the turn, and have limits. Springs pull or push the anchors toward their rest length, with damping.
+- **engine:** joined bodies do not collide with each other unless `collide_connected` is on.
+- **grp:** `joint_lines` draws the joints of the selected objects (a cross at the anchor, a line to the other anchor, the axis of a hinge or slider) and the editor shows them in the Scene view.
+
+**Tests**
+- **engine:** a ball joint makes a pendulum that keeps its length and swings down, a hinge keeps a body in its plane even when pushed along the axis, hinge limits stop the swing, a fixed joint holds a body in the air, two bodies with a fixed joint move as one, a slider only moves along its axis and stops at its limit, a spring settles where its pull balances the weight, joined bodies don't collide unless asked (and a spring without strength does nothing), joints need bodies that exist, and a joint in a scene hangs a cube from a point in the world.
+- **grp:** the lines of each kind of joint (cross, line, axis), and that only selected objects get joint lines.
+
+**Docs**
+- `docs/PHYSICS.md` (joints), `docs/EDITOR_UI.md`.
+
+**Known issues**
+- Joints can't break (no break force) and have no motors.
+- Joint anchors and axes ignore the scale of the objects.
+- A joint under a very heavy load stretches a bit before it pulls back, and a very stiff spring on a very light body can overshoot.
+- The limits of a hinge are measured from how it was placed when Play started, there is no way to set the zero angle yet.
+- A chain of many joined bodies needs more `iterations` to stay tight.
+
+#### [REFACTOR] A joint to the world is a joint to a hidden static body
+- **Labels:** `refactor`, `engine`
+- **Done in:** Step 8e (Joints)
+- **Description:** A joint that holds on to a point in the world gets a hidden static body at the origin, not turned, so its anchor on that side is simply a world point. Every joint then has a body on both sides and the solver has no special case. The hidden body never moves and is not listed in `positions()` or `poses()`.
+
+---
+
 ## v0.1.6-alpha (2026-11-20)
 
 Step 8d: bodies turn. Boxes tip over and settle flat, balls roll, and a hit away from the middle makes things spin.

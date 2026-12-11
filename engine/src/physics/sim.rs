@@ -9,6 +9,7 @@
 //!   but dynamic bodies can't push through them. Static bodies (objects with a collider but no Body3D, or
 //!   a Static body) never move.
 //! - Triggers are not solid. They only report when something enters or leaves them.
+//! - Joints (`add_joint`) hold two bodies together in different ways: fixed, ball, hinge, slider and spring.
 //!
 //! Limits: the origin of an object is treated as its center of mass, there is no sleeping or fast-body
 //! protection, and every pair of bodies is tested (a faster broad phase comes later).
@@ -18,7 +19,7 @@ use super::gjk::{overlaps, penetration};
 use super::manifold::contacts;
 use super::raycast::{raycast, RayHit};
 use super::world::{extract_colliders, WorldCollider};
-use crate::components::{BodyKind, ColliderShape};
+use crate::components::{BodyKind, ColliderShape, JointKind};
 use crate::identity::AssetUuid;
 use crate::scene::transform::world_matrix;
 use crate::scene::{query, ComponentData, SceneData};
@@ -201,6 +202,78 @@ fn inverse_inertia(colliders: &[SimCollider], mass: f32) -> Mat3 {
     }
 }
 
+/// How strongly joints pull their anchors together: the share of the error fixed per small step.
+const JOINT_BETA: f32 = 0.2;
+
+/// A joint between two bodies. Give it to `add_joint`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointParams {
+    pub a: AssetUuid,
+    /// The other object. None holds on to a fixed point in the world.
+    pub b: Option<AssetUuid>,
+    pub kind: JointKind,
+    /// The joint's place on `a`, in a's own space.
+    pub anchor_a: Vec3,
+    /// The joint's place on `b` in b's own space, or the point in the world if there is no `b`.
+    pub anchor_b: Vec3,
+    /// The axis of a hinge or slider, in a's own space.
+    pub axis: Vec3,
+    pub use_limits: bool,
+    /// Lowest value: radians for a hinge, meters for a slider.
+    pub lower: f32,
+    /// Highest value: radians for a hinge, meters for a slider.
+    pub upper: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    pub rest_length: f32,
+    /// Let the two bodies collide with each other.
+    pub collide_connected: bool,
+}
+
+impl JointParams {
+    /// A joint of `kind` with everything else at its default (anchors in the middle, axis Z, no limits).
+    pub fn new(a: AssetUuid, b: Option<AssetUuid>, kind: JointKind) -> Self {
+        Self {
+            a,
+            b,
+            kind,
+            anchor_a: Vec3::ZERO,
+            anchor_b: Vec3::ZERO,
+            axis: Vec3::Z,
+            use_limits: false,
+            lower: 0.0,
+            upper: 0.0,
+            stiffness: 0.0,
+            damping: 0.0,
+            rest_length: 1.0,
+            collide_connected: false,
+        }
+    }
+}
+
+/// A joint as the world keeps it. A joint to the world is a joint to a hidden static body at the origin,
+/// so there is always a body on both sides.
+#[derive(Clone, Copy)]
+struct SimJoint {
+    a: usize,
+    b: usize,
+    kind: JointKind,
+    anchor_a: Vec3,
+    anchor_b: Vec3,
+    axis_a: Vec3,
+    axis_b: Vec3,
+    /// How b was turned compared to a when the joint was made. A fixed joint keeps it, a hinge measures its angle from it.
+    relative: Quat,
+    /// How far b was along the axis when the joint was made. A slider measures from it.
+    slide_start: f32,
+    use_limits: bool,
+    lower: f32,
+    upper: f32,
+    stiffness: f32,
+    damping: f32,
+    rest_length: f32,
+}
+
 /// Pairs are remembered as the indexes of the two bodies, smaller first.
 type Pair = (usize, usize);
 
@@ -219,6 +292,9 @@ pub struct PhysicsWorld {
     bodies: Vec<SimBody>,
     touching: HashSet<Pair>,
     inside_triggers: HashSet<Pair>,
+    joints: Vec<SimJoint>,
+    /// Pairs of bodies joined by a joint that does not let them collide.
+    no_collide: HashSet<Pair>,
 }
 
 /// A push of `impulse` at `point`: it moves the bodies and turns them. `a` gets it backwards, `b` forwards.
@@ -233,7 +309,14 @@ fn push(a: &mut SimBody, b: &mut SimBody, point: Vec3, impulse: Vec3, inverse_a:
 
 impl PhysicsWorld {
     pub fn new(settings: PhysicsSettings) -> Self {
-        Self { settings, bodies: Vec::new(), touching: HashSet::new(), inside_triggers: HashSet::new() }
+        Self {
+            settings,
+            bodies: Vec::new(),
+            touching: HashSet::new(),
+            inside_triggers: HashSet::new(),
+            joints: Vec::new(),
+            no_collide: HashSet::new(),
+        }
     }
 
     /// Builds the world from a scene: every active object with a Body3D or a collider. Objects with a collider
@@ -253,7 +336,9 @@ impl PhysicsWorld {
             });
             let own: Vec<WorldCollider> = colliders.iter().filter(|collider| collider.object == object.uuid).cloned().collect();
 
-            if body.is_none() && own.is_empty() {
+            let has_joint = object.components.iter().any(|entry| matches!(entry.data, ComponentData::Joint3D(_)));
+
+            if body.is_none() && own.is_empty() && !has_joint {
                 continue;
             }
 
@@ -276,6 +361,32 @@ impl PhysicsWorld {
             };
 
             world.add_body(object.uuid, params, origin, rotation, own);
+        }
+
+        // Joints go in last, when every body exists. A joint to something that is not in the world is left out.
+        for object in &scene.objects {
+            for entry in &object.components {
+                let ComponentData::Joint3D(joint) = &entry.data else {
+                    continue;
+                };
+                let vector = |v: &crate::math::Vec3| Vec3::new(v.x, v.y, v.z);
+                let mut params = JointParams::new(object.uuid, joint.connected, joint.kind);
+
+                params.anchor_a = vector(&joint.anchor);
+                params.anchor_b = vector(&joint.connected_anchor);
+                params.axis = vector(&joint.axis);
+                params.use_limits = joint.use_limits;
+                // The component says degrees for a hinge, the world works in radians.
+                let unit = if joint.kind == JointKind::Hinge { PI / 180.0 } else { 1.0 };
+
+                params.lower = joint.lower_limit * unit;
+                params.upper = joint.upper_limit * unit;
+                params.stiffness = joint.stiffness;
+                params.damping = joint.damping;
+                params.rest_length = joint.rest_length;
+                params.collide_connected = joint.collide_connected;
+                world.add_joint(params);
+            }
         }
 
         world
@@ -307,6 +418,70 @@ impl PhysicsWorld {
             angular_damping: params.angular_damping.max(0.0),
             colliders,
         });
+    }
+
+    fn index_of(&self, object: &AssetUuid) -> Option<usize> {
+        self.bodies.iter().position(|body| body.object == *object)
+    }
+
+    /// Adds a joint. False if one of the objects has no body in the world (or both are the same).
+    /// A joint to the world keeps the point `anchor_b` where it is in the world.
+    pub fn add_joint(&mut self, params: JointParams) -> bool {
+        let Some(a) = self.index_of(&params.a) else {
+            return false;
+        };
+        let b = match params.b {
+            Some(other) => match self.index_of(&other) {
+                Some(index) if index != a => index,
+                _ => return false,
+            },
+            None => {
+                // The world: a body that never moves, at the origin, not turned, so anchors on it are world points.
+                self.bodies.push(SimBody {
+                    object: params.a,
+                    kind: BodyKind::Static,
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    velocity: Vec3::ZERO,
+                    angular_velocity: Vec3::ZERO,
+                    inverse_mass: 0.0,
+                    inverse_inertia: Mat3::ZERO,
+                    gravity_scale: 0.0,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                    colliders: Vec::new(),
+                });
+                self.bodies.len() - 1
+            }
+        };
+        let axis = if params.axis.length_squared() > 1e-10 { params.axis.normalize() } else { Vec3::Y };
+        let world_axis = self.bodies[a].rotation * axis;
+        let mut joint = SimJoint {
+            a,
+            b,
+            kind: params.kind,
+            anchor_a: params.anchor_a,
+            anchor_b: params.anchor_b,
+            axis_a: axis,
+            axis_b: self.bodies[b].rotation.inverse() * world_axis,
+            relative: self.bodies[a].rotation.inverse() * self.bodies[b].rotation,
+            slide_start: 0.0,
+            use_limits: params.use_limits,
+            lower: params.lower,
+            upper: params.upper,
+            stiffness: params.stiffness.max(0.0),
+            damping: params.damping.max(0.0),
+            rest_length: params.rest_length.max(0.0),
+        };
+
+        joint.slide_start = slide_position(&self.bodies[a], &self.bodies[b], &joint);
+
+        if !params.collide_connected {
+            self.no_collide.insert((a.min(b), a.max(b)));
+        }
+
+        self.joints.push(joint);
+        true
     }
 
     fn body(&self, object: &AssetUuid) -> Option<&SimBody> {
@@ -404,8 +579,9 @@ impl PhysicsWorld {
         let mut touching_now = HashSet::new();
 
         for _ in 0..substeps {
+            self.apply_springs(small);
             self.integrate(small);
-            self.solve(&mut touching_now);
+            self.solve(small, &mut touching_now);
         }
 
         let inside_now = self.trigger_overlaps();
@@ -454,19 +630,79 @@ impl PhysicsWorld {
         }
     }
 
+    /// Springs pull (or push) their two anchor points toward `rest_length` apart.
+    fn apply_springs(&mut self, small: f32) {
+        for index in 0..self.joints.len() {
+            let joint = self.joints[index];
+
+            if joint.kind != JointKind::Spring || (joint.stiffness <= 0.0 && joint.damping <= 0.0) {
+                continue;
+            }
+
+            let (a, b) = two_bodies(&mut self.bodies, joint.a, joint.b);
+            let (point_a, point_b) = anchor_points(a, b, &joint);
+            let between = point_b - point_a;
+            let length = between.length();
+
+            if length < 1e-6 {
+                continue;
+            }
+
+            let direction = between / length;
+            let (arm_a, arm_b) = (point_a - a.position, point_b - b.position);
+            let closing = ((b.velocity + b.angular_velocity.cross(arm_b)) - (a.velocity + a.angular_velocity.cross(arm_a))).dot(direction);
+            // The force on b along the line: pulls back when stretched, and slows the movement.
+            let force = -joint.stiffness * (length - joint.rest_length) - joint.damping * closing;
+            let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+
+            push_arms(a, b, arm_a, arm_b, direction * (force * small), inverse_a, inverse_b);
+        }
+    }
+
+    /// Holds the joints: each kind removes some of the ways the two bodies could move apart.
+    fn solve_joints(&mut self, small: f32) {
+        for index in 0..self.joints.len() {
+            let joint = self.joints[index];
+            let (a, b) = two_bodies(&mut self.bodies, joint.a, joint.b);
+
+            match joint.kind {
+                JointKind::Fixed => {
+                    hold_point(a, b, &joint, small, None);
+                    hold_turn(a, b, &joint, small);
+                }
+                JointKind::Ball => hold_point(a, b, &joint, small, None),
+                JointKind::Hinge => {
+                    hold_point(a, b, &joint, small, None);
+                    hold_axis(a, b, &joint, small);
+                    limit_hinge(a, b, &joint, small);
+                }
+                JointKind::Slider => {
+                    let axis = a.rotation * joint.axis_a;
+
+                    hold_point(a, b, &joint, small, Some(axis));
+                    hold_turn(a, b, &joint, small);
+                    limit_slider(a, b, &joint, small);
+                }
+                JointKind::Spring => {}
+            }
+        }
+    }
+
     /// Pushes touching solid shapes apart and fixes their velocities at every contact point.
-    fn solve(&mut self, touching: &mut HashSet<Pair>) {
+    fn solve(&mut self, small: f32, touching: &mut HashSet<Pair>) {
         let count = self.bodies.len();
         let mut states: HashMap<(usize, usize, usize, usize, usize), ContactState> = HashMap::new();
 
         for _ in 0..self.settings.iterations.max(1) {
+            self.solve_joints(small);
+
             for i in 0..count {
                 for j in (i + 1)..count {
                     let (inverse_a, inverse_b) = (self.bodies[i].inverse_mass, self.bodies[j].inverse_mass);
                     let total = inverse_a + inverse_b;
 
                     // Two things that can't be pushed (static or kinematic) never need fixing.
-                    if total <= 0.0 {
+                    if total <= 0.0 || self.no_collide.contains(&(i, j)) {
                         continue;
                     }
 
@@ -591,6 +827,202 @@ impl PhysicsWorld {
 
         inside
     }
+}
+
+/// Two different bodies of the list, both changeable.
+fn two_bodies(bodies: &mut [SimBody], first: usize, second: usize) -> (&mut SimBody, &mut SimBody) {
+    if first < second {
+        let (left, right) = bodies.split_at_mut(second);
+
+        (&mut left[first], &mut right[0])
+    } else {
+        let (left, right) = bodies.split_at_mut(first);
+
+        (&mut right[0], &mut left[second])
+    }
+}
+
+/// The matrix that turns a vector into the cross product with `r`: `skew(r) * v == r.cross(v)`.
+fn skew(r: Vec3) -> Mat3 {
+    Mat3::from_cols(Vec3::new(0.0, r.z, -r.y), Vec3::new(-r.z, 0.0, r.x), Vec3::new(r.y, -r.x, 0.0))
+}
+
+/// Where the joint's two anchor points are in the world right now.
+fn anchor_points(a: &SimBody, b: &SimBody, joint: &SimJoint) -> (Vec3, Vec3) {
+    (a.position + a.rotation * joint.anchor_a, b.position + b.rotation * joint.anchor_b)
+}
+
+/// How far b is from a along the joint axis.
+fn slide_position(a: &SimBody, b: &SimBody, joint: &SimJoint) -> f32 {
+    let (point_a, point_b) = anchor_points(a, b, joint);
+
+    (point_b - point_a).dot(a.rotation * joint.axis_a)
+}
+
+/// Like `push`, for a push where each body has its own arm (the anchors are not exactly together).
+fn push_arms(a: &mut SimBody, b: &mut SimBody, arm_a: Vec3, arm_b: Vec3, impulse: Vec3, inverse_a: Mat3, inverse_b: Mat3) {
+    a.velocity -= impulse * a.inverse_mass;
+    a.angular_velocity -= inverse_a * arm_a.cross(impulse);
+    b.velocity += impulse * b.inverse_mass;
+    b.angular_velocity += inverse_b * arm_b.cross(impulse);
+}
+
+/// Keeps the two anchor points together. With `free_axis` they may slide along that axis.
+fn hold_point(a: &mut SimBody, b: &mut SimBody, joint: &SimJoint, small: f32, free_axis: Option<Vec3>) {
+    let (point_a, point_b) = anchor_points(a, b, joint);
+    let (arm_a, arm_b) = (point_a - a.position, point_b - b.position);
+    let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+    // How much the anchors move apart for a push: the inverse of the "effective mass" in each direction.
+    let stiffness = Mat3::from_diagonal(Vec3::splat(a.inverse_mass + b.inverse_mass)) - skew(arm_a) * inverse_a * skew(arm_a) - skew(arm_b) * inverse_b * skew(arm_b);
+
+    if stiffness.determinant().abs() < 1e-12 {
+        return;
+    }
+
+    let mut error = point_b - point_a;
+    let mut relative = (b.velocity + b.angular_velocity.cross(arm_b)) - (a.velocity + a.angular_velocity.cross(arm_a));
+
+    if let Some(axis) = free_axis {
+        error -= axis * error.dot(axis);
+        relative -= axis * relative.dot(axis);
+    }
+
+    // Close the gap a bit each step (not all at once, that makes things bounce).
+    let correction = (error * (JOINT_BETA / small)).clamp_length_max(10.0);
+    let mut impulse = stiffness.inverse() * (-relative - correction);
+
+    if let Some(axis) = free_axis {
+        impulse -= axis * impulse.dot(axis);
+    }
+
+    push_arms(a, b, arm_a, arm_b, impulse, inverse_a, inverse_b);
+}
+
+/// Keeps b turned the same way compared to a as when the joint was made (all three ways of turning).
+fn hold_turn(a: &mut SimBody, b: &mut SimBody, joint: &SimJoint, small: f32) {
+    let wanted = a.rotation * joint.relative;
+    let mut difference = b.rotation * wanted.inverse();
+
+    if difference.w < 0.0 {
+        difference = -difference;
+    }
+
+    let error = Vec3::new(difference.x, difference.y, difference.z) * 2.0;
+    let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+    let stiffness = inverse_a + inverse_b;
+
+    if stiffness.determinant().abs() < 1e-12 {
+        return;
+    }
+
+    let relative = b.angular_velocity - a.angular_velocity;
+    let correction = (error * (JOINT_BETA / small)).clamp_length_max(10.0);
+    let impulse = stiffness.inverse() * (-relative - correction);
+
+    a.angular_velocity -= inverse_a * impulse;
+    b.angular_velocity += inverse_b * impulse;
+}
+
+/// Keeps the two hinge axes pointing the same way, so the bodies can only turn around the axis.
+fn hold_axis(a: &mut SimBody, b: &mut SimBody, joint: &SimJoint, small: f32) {
+    let axis_a = a.rotation * joint.axis_a;
+    let axis_b = b.rotation * joint.axis_b;
+    let error = axis_a.cross(axis_b);
+    let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+    let stiffness = inverse_a + inverse_b;
+
+    if stiffness.determinant().abs() < 1e-12 {
+        return;
+    }
+
+    // Turning around the axis itself is allowed, so that part is left out.
+    let relative = b.angular_velocity - a.angular_velocity;
+    let across = relative - axis_a * relative.dot(axis_a);
+    let correction = (error * (JOINT_BETA / small)).clamp_length_max(10.0);
+    let mut impulse = stiffness.inverse() * (-across - correction);
+
+    impulse -= axis_a * impulse.dot(axis_a);
+    a.angular_velocity -= inverse_a * impulse;
+    b.angular_velocity += inverse_b * impulse;
+}
+
+/// How far a hinge is turned from where it was made, in radians around its axis (-PI to PI).
+fn hinge_angle(a: &SimBody, b: &SimBody, joint: &SimJoint) -> f32 {
+    let turned = (a.rotation.inverse() * b.rotation) * joint.relative.inverse();
+    let mut angle = 2.0 * Vec3::new(turned.x, turned.y, turned.z).dot(joint.axis_a).atan2(turned.w);
+
+    if angle > PI {
+        angle -= 2.0 * PI;
+    } else if angle < -PI {
+        angle += 2.0 * PI;
+    }
+
+    angle
+}
+
+/// Stops a hinge at its lowest and highest angle.
+fn limit_hinge(a: &mut SimBody, b: &mut SimBody, joint: &SimJoint, small: f32) {
+    if !joint.use_limits {
+        return;
+    }
+
+    let angle = hinge_angle(a, b, joint);
+    let (too_low, too_high) = (angle < joint.lower, angle > joint.upper);
+
+    if !too_low && !too_high {
+        return;
+    }
+
+    let axis = a.rotation * joint.axis_a;
+    let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+    let stiffness = axis.dot((inverse_a + inverse_b) * axis);
+
+    if stiffness < 1e-9 {
+        return;
+    }
+
+    let error = if too_low { angle - joint.lower } else { angle - joint.upper };
+    let relative = (b.angular_velocity - a.angular_velocity).dot(axis);
+    let mut push_strength = (-relative - JOINT_BETA / small * error) / stiffness;
+
+    // A limit only pushes back, it never pulls.
+    push_strength = if too_low { push_strength.max(0.0) } else { push_strength.min(0.0) };
+
+    let impulse = axis * push_strength;
+
+    a.angular_velocity -= inverse_a * impulse;
+    b.angular_velocity += inverse_b * impulse;
+}
+
+/// Stops a slider at its lowest and highest position (measured from where it was made).
+fn limit_slider(a: &mut SimBody, b: &mut SimBody, joint: &SimJoint, small: f32) {
+    if !joint.use_limits {
+        return;
+    }
+
+    let slide = slide_position(a, b, joint) - joint.slide_start;
+    let (too_low, too_high) = (slide < joint.lower, slide > joint.upper);
+
+    if !too_low && !too_high {
+        return;
+    }
+
+    let axis = a.rotation * joint.axis_a;
+    let (point_a, point_b) = anchor_points(a, b, joint);
+    let (arm_a, arm_b) = (point_a - a.position, point_b - b.position);
+    let (inverse_a, inverse_b) = (a.world_inverse_inertia(), b.world_inverse_inertia());
+    let stiffness = a.inverse_mass + b.inverse_mass + axis.dot((inverse_a * arm_a.cross(axis)).cross(arm_a) + (inverse_b * arm_b.cross(axis)).cross(arm_b));
+
+    if stiffness < 1e-9 {
+        return;
+    }
+
+    let error = if too_low { slide - joint.lower } else { slide - joint.upper };
+    let relative = ((b.velocity + b.angular_velocity.cross(arm_b)) - (a.velocity + a.angular_velocity.cross(arm_a))).dot(axis);
+    let mut push_strength = (-relative - JOINT_BETA / small * error) / stiffness;
+
+    push_strength = if too_low { push_strength.max(0.0) } else { push_strength.min(0.0) };
+    push_arms(a, b, arm_a, arm_b, axis * push_strength, inverse_a, inverse_b);
 }
 
 #[cfg(test)]
@@ -1072,5 +1504,217 @@ mod tests {
         let hit = world.raycast(Vec3::new(0.0, 0.0, -5.0), Vec3::Z, 100.0, false).unwrap();
 
         assert!(near(hit.distance, 5.0 - 0.5_f32.sqrt(), 0.01));
+    }
+
+    // ----- joints -----
+
+    fn joint(world: &mut PhysicsWorld, a: AssetUuid, b: Option<AssetUuid>, kind: JointKind, edit: impl FnOnce(&mut JointParams)) {
+        let mut params = JointParams::new(a, b, kind);
+
+        edit(&mut params);
+        assert!(world.add_joint(params), "the joint was refused");
+    }
+
+    fn weight(world: &mut PhysicsWorld, position: Vec3) -> AssetUuid {
+        add(world, dynamic(), position, collider(ColliderShape::Sphere, Vec3::ZERO))
+    }
+
+    #[test]
+    fn a_ball_joint_to_the_world_makes_a_pendulum_that_keeps_its_length() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let bob = weight(&mut world, Vec3::new(1.0, 0.0, 0.0));
+
+        // The anchor is 1 to the left of the ball, held at the origin of the world.
+        joint(&mut world, bob, None, JointKind::Ball, |p| p.anchor_a = Vec3::new(-1.0, 0.0, 0.0));
+
+        let mut lowest = 0.0_f32;
+
+        for _ in 0..120 {
+            world.step(FRAME);
+
+            let position = world.body_position(&bob).unwrap();
+
+            lowest = lowest.min(position.y);
+            assert!(near(position.length(), 1.0, 0.05), "the string stretched: {position:?}");
+        }
+
+        assert!(lowest < -0.9, "it should swing down, lowest was {lowest}");
+    }
+
+    #[test]
+    fn a_hinge_only_lets_a_body_swing_in_one_plane() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let door = weight(&mut world, Vec3::new(1.0, 0.0, 0.0));
+
+        joint(&mut world, door, None, JointKind::Hinge, |p| {
+            p.anchor_a = Vec3::new(-1.0, 0.0, 0.0);
+            p.axis = Vec3::Z;
+        });
+        // A push sideways, along the hinge axis: the hinge must not let it go there.
+        world.set_velocity(&door, Vec3::new(0.0, 0.0, 3.0));
+
+        for _ in 0..120 {
+            world.step(FRAME);
+
+            let position = world.body_position(&door).unwrap();
+
+            assert!(position.z.abs() < 0.08, "left the plane: {position:?}");
+            assert!(near(position.length(), 1.0, 0.1), "{position:?}");
+        }
+    }
+
+    #[test]
+    fn a_hinge_with_limits_stops_the_swing() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let bob = weight(&mut world, Vec3::new(0.0, -1.0, 0.0));
+
+        joint(&mut world, bob, None, JointKind::Hinge, |p| {
+            p.anchor_a = Vec3::new(0.0, 1.0, 0.0);
+            p.axis = Vec3::Z;
+            p.use_limits = true;
+            p.lower = -30.0_f32.to_radians();
+            p.upper = 30.0_f32.to_radians();
+        });
+        world.set_velocity(&bob, Vec3::new(3.0, 0.0, 0.0));
+
+        let mut farthest = 0.0_f32;
+
+        for _ in 0..60 {
+            world.step(FRAME);
+            farthest = farthest.max(world.body_position(&bob).unwrap().x);
+        }
+
+        // Thirty degrees away from straight down is sin(30) = 0.5 to the side. It gets there but not much further.
+        assert!(farthest > 0.3 && farthest < 0.6, "swung out to {farthest}");
+    }
+
+    #[test]
+    fn a_fixed_joint_to_the_world_holds_a_body_in_the_air() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let held = weight(&mut world, Vec3::new(0.0, 5.0, 0.0));
+
+        joint(&mut world, held, None, JointKind::Fixed, |p| p.anchor_b = Vec3::new(0.0, 5.0, 0.0));
+        run(&mut world, 2.0);
+
+        assert!(near(world.body_position(&held).unwrap().y, 5.0, 0.03), "{:?}", world.body_position(&held));
+        assert!(world.rotation(&held).unwrap().angle_between(Quat::IDENTITY) < 0.02);
+    }
+
+    #[test]
+    fn two_bodies_with_a_fixed_joint_move_as_one() {
+        let mut world = PhysicsWorld::new(PhysicsSettings { gravity: Vec3::ZERO, ..Default::default() });
+        let first = weight(&mut world, Vec3::ZERO);
+        let second = weight(&mut world, Vec3::new(3.0, 0.0, 0.0));
+
+        // The anchor of the first is where the second is.
+        joint(&mut world, first, Some(second), JointKind::Fixed, |p| p.anchor_a = Vec3::new(3.0, 0.0, 0.0));
+        world.add_impulse(&first, Vec3::new(0.0, 2.0, 0.0));
+        run(&mut world, 1.0);
+
+        let gap = world.body_position(&second).unwrap() - world.body_position(&first).unwrap();
+
+        assert!((gap - Vec3::new(3.0, 0.0, 0.0)).length() < 0.1, "the pair came apart: {gap:?}");
+        assert!(world.body_position(&second).unwrap().y > 0.5, "the second one was dragged along");
+        // Pushing one end of a rod up gives the pair a spin too, so they stay in line while turning.
+        assert!(world.angular_velocity(&first).unwrap().length() > 0.0);
+    }
+
+    #[test]
+    fn a_slider_only_moves_along_its_axis_and_stops_at_its_limits() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let drawer = weight(&mut world, Vec3::ZERO);
+
+        joint(&mut world, drawer, None, JointKind::Slider, |p| {
+            p.axis = Vec3::X;
+            p.use_limits = true;
+            p.lower = 0.0;
+            p.upper = 1.0;
+        });
+        world.set_velocity(&drawer, Vec3::new(2.0, 0.0, 0.0));
+        run(&mut world, 2.0);
+
+        let position = world.body_position(&drawer).unwrap();
+
+        // Gravity pulls it down and it slid right, but it only moved along X, and stopped at 1.
+        assert!(position.y.abs() < 0.05 && position.z.abs() < 0.05, "{position:?}");
+        assert!(position.x > 0.9 && position.x < 1.1, "{position:?}");
+    }
+
+    #[test]
+    fn a_spring_settles_where_its_pull_balances_the_weight() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let hanging = weight(&mut world, Vec3::new(0.0, -1.0, 0.0));
+
+        joint(&mut world, hanging, None, JointKind::Spring, |p| {
+            p.stiffness = 50.0;
+            p.damping = 2.0;
+            p.rest_length = 1.0;
+        });
+        run(&mut world, 8.0);
+
+        // It stretches by weight / stiffness = 9.81 / 50 = 0.196 beyond the rest length of 1.
+        let rest = world.body_position(&hanging).unwrap().y;
+
+        assert!(near(rest, -(1.0 + 9.81 / 50.0), 0.05), "settled at {rest}");
+    }
+
+    #[test]
+    fn a_spring_without_strength_does_nothing_and_joined_bodies_do_not_collide_unless_asked() {
+        for (collide, should_separate) in [(false, false), (true, true)] {
+            let mut world = PhysicsWorld::new(PhysicsSettings { gravity: Vec3::ZERO, ..Default::default() });
+            let first = weight(&mut world, Vec3::ZERO);
+            let second = weight(&mut world, Vec3::new(0.5, 0.0, 0.0));
+
+            joint(&mut world, first, Some(second), JointKind::Spring, |p| p.collide_connected = collide);
+            run(&mut world, 1.0);
+
+            let gap = (world.body_position(&second).unwrap() - world.body_position(&first).unwrap()).length();
+
+            if should_separate {
+                assert!(gap > 0.95, "two overlapping balls should be pushed apart, gap {gap}");
+            } else {
+                assert!(near(gap, 0.5, 0.01), "joined bodies should not collide, gap {gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_joint_needs_bodies_that_exist_and_two_different_ones() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let body = weight(&mut world, Vec3::ZERO);
+
+        assert!(!world.add_joint(JointParams::new(id(), None, JointKind::Ball)), "no such body");
+        assert!(!world.add_joint(JointParams::new(body, Some(id()), JointKind::Ball)), "no such connected body");
+        assert!(!world.add_joint(JointParams::new(body, Some(body), JointKind::Ball)), "a body can't join itself");
+        assert!(world.add_joint(JointParams::new(body, None, JointKind::Ball)));
+        assert_eq!(world.positions().len(), 1, "the hidden world body is not listed");
+    }
+
+    #[test]
+    fn a_joint_in_the_scene_hangs_a_cube_from_a_point_in_the_world() {
+        use crate::components::Joint3DData;
+        use crate::scene::ComponentData;
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let cube = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::PhysicsCube, None).unwrap();
+        let rope = Joint3DData {
+            kind: JointKind::Ball,
+            anchor: crate::math::Vec3::new(0.0, 0.5, 0.0),
+            connected_anchor: crate::math::Vec3::new(0.0, 5.5, 0.0),
+            ..Default::default()
+        };
+
+        SceneController.add_component(&mut scene, &mut ids, &cube, ComponentData::Joint3D(rope)).unwrap();
+
+        // The cube starts at y = 5 and its top is held at y = 5.5, so it hangs there instead of falling.
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        run(&mut world, 2.0);
+
+        let hold = world.body_position(&cube).unwrap() + world.rotation(&cube).unwrap() * Vec3::new(0.0, 0.5, 0.0);
+
+        assert!((hold - Vec3::new(0.0, 5.5, 0.0)).length() < 0.05, "the top of the cube is at {hold:?}");
+        assert!(world.body_position(&cube).unwrap().y > 4.0, "it fell");
     }
 }

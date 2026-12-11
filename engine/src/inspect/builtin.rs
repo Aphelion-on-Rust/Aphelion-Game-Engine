@@ -8,7 +8,7 @@
 use super::interface::{FieldAttribute, FieldDescriptor, FieldKind, FieldValue};
 use crate::identity::AssetUuid;
 use crate::components::{
-    Body3DData, BodyKind, Collider3DData, ColliderShape, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
+    Body3DData, BodyKind, Collider3DData, ColliderShape, Joint3DData, JointKind, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
     SpriteDrawData, ViewCameraData,
 };
 use crate::math::{Rgba, Vec2, Vec3};
@@ -126,6 +126,28 @@ fn vec3<T: 'static>(name: &'static str, attributes: Vec<FieldAttribute>, get: fn
         Box::new(move |data, value| match value {
             FieldValue::Vec3(vector) => {
                 set(data, vector);
+                Ok(())
+            }
+            _ => Err(wrong_kind(name)),
+        }),
+    )
+}
+
+/// A reference to another object of the scene.
+fn object_ref<T: 'static>(
+    name: &'static str,
+    attributes: Vec<FieldAttribute>,
+    get: fn(&T) -> Option<AssetUuid>,
+    set: fn(&mut T, Option<AssetUuid>),
+) -> Field<T> {
+    field(
+        name,
+        FieldKind::ObjectRef,
+        attributes,
+        Box::new(move |data| FieldValue::ObjectRef(get(data))),
+        Box::new(move |data, value| match value {
+            FieldValue::ObjectRef(target) => {
+                set(data, target);
                 Ok(())
             }
             _ => Err(wrong_kind(name)),
@@ -391,6 +413,65 @@ fn collider_fields() -> &'static [Field<Collider3DData>] {
     })
 }
 
+fn joint_fields() -> &'static [Field<Joint3DData>] {
+    static FIELDS: OnceLock<Vec<Field<Joint3DData>>> = OnceLock::new();
+
+    FIELDS.get_or_init(|| {
+        // Only hinges and sliders have an axis and limits, only springs have a stiffness.
+        let not_hinge_or_slider = || vec![hide_if("kind", "Fixed"), hide_if("kind", "Ball"), hide_if("kind", "Spring")];
+        let with = |mut hidden: Vec<FieldAttribute>, mut more: Vec<FieldAttribute>| {
+            hidden.append(&mut more);
+            hidden
+        };
+
+        vec![
+            choice(
+                "kind",
+                JointKind::NAMES,
+                vec![],
+                |j: &Joint3DData| j.kind.name(),
+                |j, name| JointKind::from_name(name).map(|kind| j.kind = kind).is_some(),
+            ),
+            object_ref(
+                "connected",
+                vec![tooltip("The other object. Empty holds on to a fixed point in the world")],
+                |j: &Joint3DData| j.connected,
+                |j, v| j.connected = v,
+            ),
+            vec3("anchor", vec![tooltip("Where the joint is on this object")], |j: &Joint3DData| j.anchor, |j, v| j.anchor = v),
+            vec3(
+                "connected_anchor",
+                vec![tooltip("Where it is on the connected object, or the point in the world if there is none")],
+                |j: &Joint3DData| j.connected_anchor,
+                |j, v| j.connected_anchor = v,
+            ),
+            vec3("axis", not_hinge_or_slider(), |j: &Joint3DData| j.axis, |j, v| j.axis = v),
+            boolean("use_limits", not_hinge_or_slider(), |j: &Joint3DData| j.use_limits, |j, v| j.use_limits = v),
+            float(
+                "lower_limit",
+                with(not_hinge_or_slider(), vec![tooltip("Degrees for a hinge, meters for a slider")]),
+                |j: &Joint3DData| j.lower_limit,
+                |j, v| j.lower_limit = v,
+            ),
+            float(
+                "upper_limit",
+                with(not_hinge_or_slider(), vec![tooltip("Degrees for a hinge, meters for a slider")]),
+                |j: &Joint3DData| j.upper_limit,
+                |j, v| j.upper_limit = v,
+            ),
+            float("stiffness", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint3DData| j.stiffness, |j, v| j.stiffness = v),
+            float("damping", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint3DData| j.damping, |j, v| j.damping = v),
+            float("rest_length", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint3DData| j.rest_length, |j, v| j.rest_length = v),
+            boolean(
+                "collide_connected",
+                vec![tooltip("Let the two objects collide with each other")],
+                |j: &Joint3DData| j.collide_connected,
+                |j, v| j.collide_connected = v,
+            ),
+        ]
+    })
+}
+
 fn body_fields() -> &'static [Field<Body3DData>] {
     static FIELDS: OnceLock<Vec<Field<Body3DData>>> = OnceLock::new();
 
@@ -439,6 +520,7 @@ pub fn builtin_schema(data: &ComponentData) -> Option<Vec<FieldDescriptor>> {
         ComponentData::SpriteDraw(_) => describe_all(sprite_draw_fields()),
         ComponentData::Collider3D(_) => describe_all(collider_fields()),
         ComponentData::Body3D(_) => describe_all(body_fields()),
+        ComponentData::Joint3D(_) => describe_all(joint_fields()),
         ComponentData::Script(_) => return None,
     })
 }
@@ -454,6 +536,7 @@ pub fn builtin_get(data: &ComponentData, name: &str) -> Option<FieldValue> {
         ComponentData::SpriteDraw(d) => get_from(sprite_draw_fields(), d, name),
         ComponentData::Collider3D(d) => get_from(collider_fields(), d, name),
         ComponentData::Body3D(d) => get_from(body_fields(), d, name),
+        ComponentData::Joint3D(d) => get_from(joint_fields(), d, name),
         ComponentData::Script(_) => None,
     }
 }
@@ -469,6 +552,7 @@ pub fn builtin_set(data: &mut ComponentData, name: &str, value: FieldValue) -> R
         ComponentData::SpriteDraw(d) => set_in(sprite_draw_fields(), d, name, value),
         ComponentData::Collider3D(d) => set_in(collider_fields(), d, name, value),
         ComponentData::Body3D(d) => set_in(body_fields(), d, name, value),
+        ComponentData::Joint3D(d) => set_in(joint_fields(), d, name, value),
         ComponentData::Script(_) => Err("a script's fields come from its schema".to_string()),
     }
 }
@@ -488,6 +572,7 @@ mod tests {
             ComponentData::SpriteDraw(SpriteDrawData::default()),
             ComponentData::Collider3D(Collider3DData::default()),
             ComponentData::Body3D(Body3DData::default()),
+            ComponentData::Joint3D(Joint3DData::default()),
         ]
     }
 

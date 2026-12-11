@@ -1,8 +1,8 @@
 # Physics
 
-Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**.
+Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**. Step 8e adds **joints**.
 Step 8c connects it to the editor: press Play to see it (`docs/PLAY_MODE.md`).
-Still to come: 2D physics, joints, the character controller, wheels.
+Still to come: the character controller (8f), 2D physics, wheels, mesh and terrain colliders.
 
 ## Components
 
@@ -23,6 +23,8 @@ Shapes stand along the Y axis.
 **Body3D** makes an object a physical thing: `kind` (`Dynamic` is moved by forces, `Kinematic` only by code but
 pushes others, `Static` never moves), `mass`, `gravity_scale`, `linear_damping`, `angular_damping`,
 `lock_rotation`. The physics world uses all of them.
+
+**Joint3D** connects this object to another one (or to a fixed point in the world), see *Joints* below.
 
 The Create menu has three ready-made objects: **Physics Cube**, **Physics Sphere** and **Floor**.
 
@@ -48,6 +50,31 @@ An object with a collider but no Body3D is **static**. `world.step(dt)` moves ti
 How two shapes are tested: each shape can say which of its points is farthest in any direction (`convex.rs`), and
 GJK and EPA (`gjk.rs`) use that to find out if two shapes overlap and the shortest way to push them apart.
 It works the same for all five shapes and every pair of them.
+
+## Joints (8e)
+
+A **Joint3D** component holds its object to another object (`connected`) or, when `connected` is empty, to a fixed point in the
+world (`connected_anchor` is then a point in the world). `anchor` is where the joint is on this object and
+`connected_anchor` where it is on the other one (in that object's own space). Both objects need a Body3D to move,
+an object without one is treated as fixed in place.
+
+| Kind     | What the two can still do |
+|----------|---------------------------|
+| `Fixed`  | nothing, they stay as they were compared to each other (glued) |
+| `Ball`   | turn any way around the shared point (a chain link, a rope end, a pendulum) |
+| `Hinge`  | turn around `axis` only (a door, a wheel). Optional limits in degrees |
+| `Slider` | slide along `axis` only (a drawer, a piston). Optional limits in meters, measured from where it started |
+| `Spring` | move freely, but a spring pulls the anchors to `rest_length` apart (`stiffness`, `damping`) |
+
+- By default two joined objects do **not** collide with each other (`collide_connected` turns it on).
+- `axis` is in this object's own space. Limits are measured from how the two were placed when Play started
+  (a hinge at 0 degrees is how you placed it).
+- The solver keeps the anchors together a little more every small step, so a joint under a heavy load can stretch a bit
+  and then pull back.
+- A spring is a force, so a very stiff spring on a very light body can overshoot. Raise `damping`, or lower `stiffness`.
+- In the editor, the selected object's joints are drawn: a yellow cross at the anchor, a yellow line to the other
+  anchor, and an orange line for the axis of a hinge or slider.
+- In code: `PhysicsWorld::add_joint(JointParams)` (the scene builds them for you with `from_scene`).
 
 ## Turning (8d)
 
@@ -100,5 +127,7 @@ Select an object with a collider and its outline is drawn in the Scene view: **g
 - `engine/src/physics/raycast.rs` rays against every shape
 - `engine/src/physics/convex.rs`, `gjk.rs` the collision test for every pair of shapes
 - `engine/src/physics/manifold.rs` the contact points
-- `engine/src/physics/sim.rs` the physics world
+- `engine/src/physics/sim.rs` the physics world (bodies, contacts, joints)
+- `engine/src/components/joint.rs` the Joint3D data
+- `grp/src/gizmos.rs` also draws joints
 - `grp/src/gizmos.rs` the outline lines
