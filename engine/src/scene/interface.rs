@@ -1,4 +1,4 @@
-use crate::components::{Body3DData, Collider3DData, Joint3DData, LightData, MeshDrawData, SpriteDrawData, ViewCameraData};
+use crate::components::{Body3DData, CharacterBodyData, Collider3DData, Joint3DData, LightData, MeshDrawData, SpriteDrawData, ViewCameraData};
 use crate::identity::{AssetUuid, ComponentId};
 use crate::inspect::FieldEntry;
 use crate::math::{Vec2, Vec3};
@@ -82,13 +82,14 @@ pub enum ComponentData {
     Collider3D(Collider3DData),
     Body3D(Body3DData),
     Joint3D(Joint3DData),
+    CharacterBody(CharacterBodyData),
 }
 
 impl ComponentData {
     /// The components a user can add from the Inspector. A Transform is always there already,
     /// and a script needs a script asset.
     pub const ADDABLE: &'static [&'static str] =
-        &["ViewCamera", "LightSource", "MeshDraw", "SpriteDraw", "Collider3D", "Body3D", "Joint3D"];
+        &["ViewCamera", "LightSource", "MeshDraw", "SpriteDraw", "Collider3D", "Body3D", "Joint3D", "CharacterBody"];
 
     /// A new component of the named kind with its default values.
     pub fn new_of_kind(kind: &str) -> Option<ComponentData> {
@@ -100,6 +101,7 @@ impl ComponentData {
             "Collider3D" => Some(ComponentData::Collider3D(Collider3DData::default())),
             "Body3D" => Some(ComponentData::Body3D(Body3DData::default())),
             "Joint3D" => Some(ComponentData::Joint3D(Joint3DData::default())),
+            "CharacterBody" => Some(ComponentData::CharacterBody(CharacterBodyData::default())),
             _ => None,
         }
     }
@@ -117,6 +119,7 @@ impl ComponentData {
             ComponentData::Collider3D(_) => "Collider3D",
             ComponentData::Body3D(_) => "Body3D",
             ComponentData::Joint3D(_) => "Joint3D",
+            ComponentData::CharacterBody(_) => "CharacterBody",
         }
     }
 
@@ -132,6 +135,7 @@ impl ComponentData {
             ComponentData::Collider3D(data) => *data = Collider3DData::default(),
             ComponentData::Body3D(data) => *data = Body3DData::default(),
             ComponentData::Joint3D(data) => *data = Joint3DData::default(),
+            ComponentData::CharacterBody(data) => *data = CharacterBodyData::default(),
             ComponentData::Script(_) => {}
         }
     }

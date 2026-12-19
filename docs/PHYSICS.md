@@ -1,8 +1,8 @@
 # Physics
 
-Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**. Step 8e adds **joints**.
+Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**. Step 8e adds **joints**. Step 8f adds the **character controller**.
 Step 8c connects it to the editor: press Play to see it (`docs/PLAY_MODE.md`).
-Still to come: the character controller (8f), 2D physics, wheels, mesh and terrain colliders.
+Still to come: 2D physics, wheels, mesh and terrain colliders.
 
 ## Components
 
@@ -25,6 +25,8 @@ pushes others, `Static` never moves), `mass`, `gravity_scale`, `linear_damping`,
 `lock_rotation`. The physics world uses all of them.
 
 **Joint3D** connects this object to another one (or to a fixed point in the world), see *Joints* below.
+
+**CharacterBody** makes an object a walking character, see *Characters* below.
 
 The Create menu has three ready-made objects: **Physics Cube**, **Physics Sphere** and **Floor**.
 
@@ -50,6 +52,29 @@ An object with a collider but no Body3D is **static**. `world.step(dt)` moves ti
 How two shapes are tested: each shape can say which of its points is farthest in any direction (`convex.rs`), and
 GJK and EPA (`gjk.rs`) use that to find out if two shapes overlap and the shortest way to push them apart.
 It works the same for all five shapes and every pair of them.
+
+## Characters (8f)
+
+A **CharacterBody** is an upright capsule (`height`, `radius`, `center`) that game code moves by telling it how fast to walk.
+It slides along walls, climbs low ledges, follows slopes and jumps. It is not a physical body, so it does not use a
+Body3D (an object with a CharacterBody ignores its own Body3D and colliders). In Play mode, **W A S D** or the **arrow keys**
+walk every character along X and Z and **Space** jumps, until scripts take over.
+
+- `step_height` is the highest ledge it walks up without jumping (a stair step). `max_slope_degrees` is the steepest
+  slope it can stand on and walk up. On steeper ground it slides slowly down.
+- Each step: walk sideways and get pushed out of what was hit (this makes it slide along walls instead of stopping),
+  and if it was stopped short on the ground, try again from a step higher and land on top. Then jump or fall, get stopped
+  by ground and ceilings, follow the ground down when walking down a slope or step, and find out if it stands on
+  ground that is not too steep.
+- To everything else the character is a kinematic capsule: dynamic bodies can't go through it, but nothing pushes it
+  and it does not push them.
+- In code: `PhysicsWorld::add_character`, `set_character_input(object, wish_velocity, jump_speed)`, `characters()`,
+  `character_grounded()`. The walking part alone is `CharacterController::step` (`physics/character.rs`).
+- In the editor the capsule of a selected character is drawn in light blue. **+ Create > Character** makes one.
+
+**Limits:** the capsule always stands up straight (it does not tilt), it does not ride on moving platforms, it does not
+push boxes, and on very fast movement (more than one radius per step) the slide is cut into smaller pieces but a very thin
+wall can still be missed.
 
 ## Joints (8e)
 
@@ -127,7 +152,9 @@ Select an object with a collider and its outline is drawn in the Scene view: **g
 - `engine/src/physics/raycast.rs` rays against every shape
 - `engine/src/physics/convex.rs`, `gjk.rs` the collision test for every pair of shapes
 - `engine/src/physics/manifold.rs` the contact points
-- `engine/src/physics/sim.rs` the physics world (bodies, contacts, joints)
+- `engine/src/physics/sim.rs` the physics world (bodies, contacts, joints, characters)
+- `engine/src/physics/character.rs` the character controller
+- `engine/src/components/character.rs` the CharacterBody data
 - `engine/src/components/joint.rs` the Joint3D data
 - `grp/src/gizmos.rs` also draws joints
 - `grp/src/gizmos.rs` the outline lines

@@ -8,6 +8,21 @@ pub const FIXED_STEP: f32 = 1.0 / 60.0;
 /// If the screen is slow, at most this many steps are made per screen frame (the game slows down instead of freezing).
 pub const MAX_STEPS_PER_FRAME: u32 = 5;
 
+/// How fast characters walk when you press the keys in Play mode (meters per second).
+pub const WALK_SPEED: f32 = 4.0;
+
+/// How fast characters leave the ground when you press Space (meters per second).
+pub const JUMP_SPEED: f32 = 5.0;
+
+/// What the keys say right now: W / S or the up / down arrows give `z`, A / D or the left / right arrows give `x`,
+/// both from -1 to 1, and Space is `jump`. Every character in the scene follows it (until scripts take over).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayInput {
+    pub x: f32,
+    pub z: f32,
+    pub jump: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayState {
     Stopped,

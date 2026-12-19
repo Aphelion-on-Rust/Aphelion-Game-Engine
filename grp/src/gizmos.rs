@@ -123,6 +123,42 @@ pub fn collider_lines(collider: &WorldCollider, color: [f32; 4]) -> Vec<RenderLi
     outline.lines
 }
 
+/// The outline of the capsule of each selected object that has a CharacterBody (light blue).
+pub fn character_lines(scene: &SceneData, selected: &[AssetUuid]) -> Vec<RenderLine> {
+    let mut lines = Vec::new();
+
+    for object in scene.objects.iter().filter(|object| selected.contains(&object.uuid)) {
+        let Some(matrix) = world_matrix(&scene.objects, &object.uuid) else {
+            continue;
+        };
+
+        for entry in &object.components {
+            let ComponentData::CharacterBody(character) = &entry.data else {
+                continue;
+            };
+
+            let capsule = WorldCollider {
+                object: object.uuid,
+                shape: ColliderShape::Capsule,
+                position: matrix.transform_point3(Vec3::new(character.center.x, character.center.y, character.center.z)),
+                // The capsule always stands up straight, whatever the object does.
+                rotation: glam::Quat::IDENTITY,
+                size: Vec3::ZERO,
+                radius: character.radius,
+                height: character.height.max(character.radius * 2.0),
+                sides: 6,
+                trigger: false,
+                friction: 0.0,
+                bounciness: 0.0,
+            };
+
+            lines.extend(collider_lines(&capsule, [0.4, 0.8, 1.0, 1.0]));
+        }
+    }
+
+    lines
+}
+
 /// The lines that show the joints of the selected objects: a cross at the anchor (yellow), a line to the anchor on the
 /// other side (yellow), and the axis of a hinge or slider (orange).
 pub fn joint_lines(scene: &SceneData, selected: &[AssetUuid]) -> Vec<RenderLine> {
@@ -287,5 +323,30 @@ mod tests {
         assert!(joint_lines(scene.data(), &[]).is_empty());
         assert!(joint_lines(scene.data(), &[IdController.new_uuid(&mut IdRegistryModel::default())]).is_empty());
         assert!(!joint_lines(scene.data(), &[object]).is_empty());
+    }
+
+    // ----- characters -----
+
+    #[test]
+    fn a_selected_character_is_outlined_as_an_upright_capsule() {
+        use flux_engine::components::CharacterBodyData;
+        use flux_engine::mivc::Model;
+        use flux_engine::scene::SceneController;
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let object = SceneController.create_object(&mut scene, &mut ids, "Hero", None).unwrap();
+
+        SceneController.add_component(&mut scene, &mut ids, &object, ComponentData::CharacterBody(CharacterBodyData::default())).unwrap();
+
+        let lines = character_lines(scene.data(), &[object]);
+
+        assert_eq!(lines.len(), 2 * SEGMENTS + 4 + 4 * (SEGMENTS / 2));
+        assert!(character_lines(scene.data(), &[]).is_empty());
+
+        // Height 2 and radius 0.5 around the middle of the object: reaches 1 above and below.
+        let top = lines.iter().flat_map(|line| [line.from.y, line.to.y]).fold(f32::MIN, f32::max);
+
+        assert!((top - 1.0).abs() < 1e-4);
     }
 }

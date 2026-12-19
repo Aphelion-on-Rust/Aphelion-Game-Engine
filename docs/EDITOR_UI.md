@@ -11,7 +11,7 @@ Run it with `cargo run -p flux-editor`.
 - **Play** (toolbar, Ctrl+P) runs the scene with physics, **Stop** puts it back. While playing, edits, saving and undo
   are turned off. See `docs/PLAY_MODE.md`.
 - Selecting an object with a Collider3D shows its outline in the Scene view (green, cyan for a trigger), and a Joint3D
-  shows its anchor, the line to the other anchor and its axis.
+  shows its anchor, the line to the other anchor and its axis, and a CharacterBody shows its capsule (light blue).
   See `docs/PHYSICS.md`.
 - Scene view: right-drag orbits the camera, middle-drag pans, the wheel zooms, a click selects the object under
   the mouse (Ctrl+click adds), F focuses on the selection. The selection is drawn tinted orange.

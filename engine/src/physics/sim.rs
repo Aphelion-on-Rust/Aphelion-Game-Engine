@@ -9,11 +9,14 @@
 //!   but dynamic bodies can't push through them. Static bodies (objects with a collider but no Body3D, or
 //!   a Static body) never move.
 //! - Triggers are not solid. They only report when something enters or leaves them.
+//! - Characters (`add_character`) walk by game code's wish: they slide along walls, climb steps, follow slopes and jump.
+//!   To everything else they are a kinematic capsule: dynamic bodies can't go through them.
 //! - Joints (`add_joint`) hold two bodies together in different ways: fixed, ball, hinge, slider and spring.
 //!
 //! Limits: the origin of an object is treated as its center of mass, there is no sleeping or fast-body
 //! protection, and every pair of bodies is tested (a faster broad phase comes later).
 
+use super::character::{CharacterController, CharacterSettings};
 use super::convex::Convex;
 use super::gjk::{overlaps, penetration};
 use super::manifold::contacts;
@@ -274,6 +277,15 @@ struct SimJoint {
     rest_length: f32,
 }
 
+/// A walking character. Its body is a kinematic capsule that the controller moves.
+struct SimCharacter {
+    body: usize,
+    controller: CharacterController,
+    /// The wanted walking velocity (x and z).
+    wish: Vec3,
+    jump: Option<f32>,
+}
+
 /// Pairs are remembered as the indexes of the two bodies, smaller first.
 type Pair = (usize, usize);
 
@@ -293,6 +305,7 @@ pub struct PhysicsWorld {
     touching: HashSet<Pair>,
     inside_triggers: HashSet<Pair>,
     joints: Vec<SimJoint>,
+    characters: Vec<SimCharacter>,
     /// Pairs of bodies joined by a joint that does not let them collide.
     no_collide: HashSet<Pair>,
 }
@@ -315,6 +328,7 @@ impl PhysicsWorld {
             touching: HashSet::new(),
             inside_triggers: HashSet::new(),
             joints: Vec::new(),
+            characters: Vec::new(),
             no_collide: HashSet::new(),
         }
     }
@@ -337,8 +351,12 @@ impl PhysicsWorld {
             let own: Vec<WorldCollider> = colliders.iter().filter(|collider| collider.object == object.uuid).cloned().collect();
 
             let has_joint = object.components.iter().any(|entry| matches!(entry.data, ComponentData::Joint3D(_)));
+            let character = object.components.iter().find_map(|entry| match &entry.data {
+                ComponentData::CharacterBody(character) => Some(character.clone()),
+                _ => None,
+            });
 
-            if body.is_none() && own.is_empty() && !has_joint {
+            if body.is_none() && own.is_empty() && !has_joint && character.is_none() {
                 continue;
             }
 
@@ -348,6 +366,20 @@ impl PhysicsWorld {
                 Some(matrix) if matrix.to_scale_rotation_translation().0.min_element().abs() > 1e-6 => matrix.to_scale_rotation_translation().1,
                 _ => Quat::IDENTITY,
             };
+            // An object with a CharacterBody is moved by the character controller, whatever else it has.
+            if let Some(character) = character {
+                let settings = CharacterSettings {
+                    height: character.height,
+                    radius: character.radius,
+                    center: Vec3::new(character.center.x, character.center.y, character.center.z),
+                    step_height: character.step_height,
+                    max_slope: character.max_slope_degrees.to_radians(),
+                };
+
+                world.add_character(object.uuid, settings, origin, rotation);
+                continue;
+            }
+
             let params = match body {
                 Some(body) => BodyParams {
                     kind: body.kind,
@@ -418,6 +450,44 @@ impl PhysicsWorld {
             angular_damping: params.angular_damping.max(0.0),
             colliders,
         });
+    }
+
+    /// Adds a character at `position`. It is a kinematic capsule body that moves by `set_character_input`.
+    /// `rotation` is kept as it is (the character does not turn by itself).
+    pub fn add_character(&mut self, object: AssetUuid, settings: CharacterSettings, position: Vec3, rotation: Quat) {
+        let controller = CharacterController::new(object, settings, position);
+        let mut shape = controller.collider();
+
+        shape.rotation = Quat::IDENTITY;
+        self.add_body(object, BodyParams { kind: BodyKind::Kinematic, ..Default::default() }, position, rotation, vec![shape]);
+        self.characters.push(SimCharacter { body: self.bodies.len() - 1, controller, wish: Vec3::ZERO, jump: None });
+    }
+
+    /// Tells a character how fast to walk (only x and z count) and, if given, to jump with this upward speed.
+    /// The walking speed stays until it is changed. A jump happens once, if the character is on the ground. False if
+    /// there is no such character.
+    pub fn set_character_input(&mut self, object: &AssetUuid, wish_velocity: Vec3, jump_speed: Option<f32>) -> bool {
+        let Some(character) = self.characters.iter_mut().find(|character| self.bodies[character.body].object == *object) else {
+            return false;
+        };
+
+        character.wish = Vec3::new(wish_velocity.x, 0.0, wish_velocity.z);
+
+        if jump_speed.is_some() {
+            character.jump = jump_speed;
+        }
+
+        true
+    }
+
+    /// The objects that are characters.
+    pub fn characters(&self) -> Vec<AssetUuid> {
+        self.characters.iter().map(|character| self.bodies[character.body].object).collect()
+    }
+
+    /// Is this character standing on the ground? None if it is not a character.
+    pub fn character_grounded(&self, object: &AssetUuid) -> Option<bool> {
+        self.characters.iter().find(|character| self.bodies[character.body].object == *object).map(|character| character.controller.grounded())
     }
 
     fn index_of(&self, object: &AssetUuid) -> Option<usize> {
@@ -574,6 +644,8 @@ impl PhysicsWorld {
             return Vec::new();
         }
 
+        self.move_characters(dt);
+
         let substeps = self.settings.substeps.max(1);
         let small = dt / substeps as f32;
         let mut touching_now = HashSet::new();
@@ -592,6 +664,26 @@ impl PhysicsWorld {
         self.inside_triggers = inside_now;
 
         events
+    }
+
+    /// Walks every character for this step, then puts its capsule where the controller ended up.
+    fn move_characters(&mut self, dt: f32) {
+        for index in 0..self.characters.len() {
+            let colliders = self.colliders();
+            let gravity = self.settings.gravity.y;
+            let character = &mut self.characters[index];
+
+            if let Some(speed) = character.jump.take() {
+                character.controller.jump(speed);
+            }
+
+            character.controller.step(&colliders, character.wish, gravity, dt);
+
+            let (body, position) = (character.body, character.controller.position());
+
+            self.bodies[body].position = position;
+            self.bodies[body].velocity = Vec3::ZERO;
+        }
     }
 
     fn changes(&self, before: &HashSet<Pair>, now: &HashSet<Pair>, enter: PhysicsEventKind, exit: PhysicsEventKind) -> Vec<PhysicsEvent> {
@@ -1716,5 +1808,97 @@ mod tests {
 
         assert!((hold - Vec3::new(0.0, 5.5, 0.0)).length() < 0.05, "the top of the cube is at {hold:?}");
         assert!(world.body_position(&cube).unwrap().y > 4.0, "it fell");
+    }
+
+    // ----- characters -----
+
+    fn walker(world: &mut PhysicsWorld, position: Vec3) -> AssetUuid {
+        let object = id();
+
+        world.add_character(object, CharacterSettings::default(), position, Quat::IDENTITY);
+        object
+    }
+
+    #[test]
+    fn a_character_lands_walks_and_jumps_in_the_world() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+
+        floor(&mut world, 0.5);
+
+        let hero = walker(&mut world, Vec3::new(0.0, 3.0, 0.0));
+
+        run(&mut world, 2.0);
+        assert!(near(world.body_position(&hero).unwrap().y, 1.0, 0.03), "{:?}", world.body_position(&hero));
+        assert_eq!(world.character_grounded(&hero), Some(true));
+
+        assert!(world.set_character_input(&hero, Vec3::new(3.0, 9.0, 0.0), None));
+        run(&mut world, 1.0);
+        assert!(near(world.body_position(&hero).unwrap().x, 3.0, 0.1), "only x and z count: {:?}", world.body_position(&hero));
+        assert!(near(world.body_position(&hero).unwrap().y, 1.0, 0.03));
+
+        world.set_character_input(&hero, Vec3::ZERO, Some(5.0));
+
+        let mut highest = 0.0_f32;
+
+        for _ in 0..30 {
+            world.step(FRAME);
+            highest = highest.max(world.body_position(&hero).unwrap().y);
+        }
+
+        assert!(highest > 2.0, "jumped to {highest}");
+        assert_eq!(world.characters(), vec![hero]);
+        assert!(!world.set_character_input(&id(), Vec3::X, None));
+        assert_eq!(world.character_grounded(&id()), None);
+    }
+
+    #[test]
+    fn a_character_stops_a_rolling_ball_and_stands_on_a_box() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+
+        floor(&mut world, 0.5);
+
+        let hero = walker(&mut world, Vec3::new(0.0, 1.0, 0.0));
+        let ball = add(&mut world, dynamic(), Vec3::new(-3.0, 0.5, 0.0), collider(ColliderShape::Sphere, Vec3::ZERO));
+
+        world.set_velocity(&ball, Vec3::new(3.0, 0.0, 0.0));
+        run(&mut world, 2.0);
+
+        // The ball can't go through the character (the capsule is 0.5 wide, the ball 0.5 round).
+        assert!(world.body_position(&ball).unwrap().x < -0.5, "{:?}", world.body_position(&ball));
+        assert!(near(world.body_position(&hero).unwrap().x, 0.0, 0.05), "a ball does not push a character");
+
+        // A box in the way is something to stand on: the character lands on top of it.
+        let mut other = PhysicsWorld::new(PhysicsSettings::default());
+
+        floor(&mut other, 0.5);
+        add(&mut other, immovable(BodyKind::Static), Vec3::new(0.0, 0.5, 0.0), WorldCollider { size: Vec3::new(2.0, 1.0, 2.0), ..collider(ColliderShape::Box, Vec3::ZERO) });
+
+        let climber = walker(&mut other, Vec3::new(0.0, 4.0, 0.0));
+
+        run(&mut other, 2.0);
+        assert!(near(other.body_position(&climber).unwrap().y, 2.0, 0.03), "{:?}", other.body_position(&climber));
+    }
+
+    #[test]
+    fn a_character_in_a_scene_is_built_from_its_component_and_walks_when_told() {
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+
+        SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Floor, None).unwrap();
+
+        let hero = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Character, None).unwrap();
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        assert_eq!(world.characters(), vec![hero]);
+
+        run(&mut world, 1.0);
+        world.set_character_input(&hero, Vec3::new(0.0, 0.0, 2.0), None);
+        run(&mut world, 1.0);
+
+        let position = world.body_position(&hero).unwrap();
+
+        // The preset starts at (0, 1, -3), standing on the floor (its top is y = 0), and walked 2 forward.
+        assert!(near(position.y, 1.0, 0.03) && near(position.z, -1.0, 0.1), "{position:?}");
+        assert_eq!(world.poses().len(), 1, "the floor is static");
     }
 }

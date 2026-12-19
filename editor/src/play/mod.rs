@@ -13,5 +13,5 @@ pub mod model;
 pub mod query;
 
 pub use controller::PlayController;
-pub use interface::{PlayData, PlayRequest, PlayState};
+pub use interface::{PlayData, PlayInput, PlayRequest, PlayState};
 pub use model::PlayModel;

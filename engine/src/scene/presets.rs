@@ -2,7 +2,7 @@
 
 use super::interface::{ComponentData, TransformData};
 use crate::components::{
-    Body3DData, BodyKind, Collider3DData, ColliderShape, LightData, LightKind, MeshDrawData, PrimitiveMesh, SpriteDrawData,
+    Body3DData, BodyKind, CharacterBodyData, Collider3DData, ColliderShape, LightData, LightKind, MeshDrawData, PrimitiveMesh, SpriteDrawData,
     ViewCameraData,
 };
 use crate::math::Vec3;
@@ -25,10 +25,12 @@ pub enum ObjectPreset {
     PhysicsSphere,
     /// A flat solid floor that never moves.
     Floor,
+    /// A capsule you can walk around with (WASD and Space in Play mode).
+    Character,
 }
 
 impl ObjectPreset {
-    pub const ALL: [ObjectPreset; 14] = [
+    pub const ALL: [ObjectPreset; 15] = [
         ObjectPreset::Empty,
         ObjectPreset::Cube,
         ObjectPreset::Sphere,
@@ -43,6 +45,7 @@ impl ObjectPreset {
         ObjectPreset::PhysicsCube,
         ObjectPreset::PhysicsSphere,
         ObjectPreset::Floor,
+        ObjectPreset::Character,
     ];
 
     /// The name of the new object.
@@ -62,6 +65,7 @@ impl ObjectPreset {
             ObjectPreset::PhysicsCube => "Physics Cube",
             ObjectPreset::PhysicsSphere => "Physics Sphere",
             ObjectPreset::Floor => "Floor",
+            ObjectPreset::Character => "Character",
         }
     }
 
@@ -79,6 +83,7 @@ impl ObjectPreset {
             }
             ObjectPreset::PhysicsCube => transform.position = Vec3::new(0.0, 5.0, 0.0),
             ObjectPreset::PhysicsSphere => transform.position = Vec3::new(1.0, 6.5, 0.0),
+            ObjectPreset::Character => transform.position = Vec3::new(0.0, 1.0, -3.0),
             _ => {}
         }
 
@@ -111,6 +116,10 @@ impl ObjectPreset {
                 ComponentData::MeshDraw(MeshDrawData { mesh: PrimitiveMesh::Sphere, ..Default::default() }),
                 ComponentData::Collider3D(Collider3DData { shape: ColliderShape::Sphere, ..Default::default() }),
                 ComponentData::Body3D(Body3DData::default()),
+            ],
+            ObjectPreset::Character => vec![
+                ComponentData::MeshDraw(MeshDrawData { mesh: PrimitiveMesh::Capsule, ..Default::default() }),
+                ComponentData::CharacterBody(CharacterBodyData::default()),
             ],
             ObjectPreset::Floor => vec![
                 ComponentData::MeshDraw(MeshDrawData { mesh: PrimitiveMesh::Plane, ..Default::default() }),

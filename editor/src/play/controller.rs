@@ -1,11 +1,11 @@
-use super::interface::{PlayState, FIXED_STEP, MAX_STEPS_PER_FRAME};
+use super::interface::{PlayInput, PlayState, FIXED_STEP, JUMP_SPEED, MAX_STEPS_PER_FRAME, WALK_SPEED};
 use super::model::PlayModel;
 use flux_engine::math::Vec3 as SceneVec3;
 use flux_engine::mivc::{Controller, Model};
 use flux_engine::physics::{PhysicsEvent, PhysicsEventKind, PhysicsSettings, PhysicsWorld};
 use flux_engine::scene::transform::world_matrix;
 use flux_engine::scene::{query, ComponentData, SceneController, SceneData, SceneModel};
-use flux_grp::glam::{EulerRot, Mat4, Quat};
+use flux_grp::glam::{EulerRot, Mat4, Quat, Vec3};
 
 pub struct PlayController;
 
@@ -52,10 +52,17 @@ impl PlayController {
     }
 
     /// Moves time forward by `dt` seconds (in fixed steps) and puts the new positions into the scene.
-    /// Does nothing unless playing. A very long frame is cut short (see `MAX_STEPS_PER_FRAME`).
-    pub fn advance(&self, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PhysicsWorld, dt: f32) -> Vec<PhysicsEvent> {
+    /// `input` is what the keys say, every character follows it. Does nothing unless playing.
+    /// A very long frame is cut short (see `MAX_STEPS_PER_FRAME`).
+    pub fn advance(&self, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PhysicsWorld, dt: f32, input: PlayInput) -> Vec<PhysicsEvent> {
         if play.data().state != PlayState::Playing {
             return Vec::new();
+        }
+
+        for character in world.characters() {
+            let wish = Vec3::new(input.x, 0.0, input.z).clamp_length_max(1.0) * WALK_SPEED;
+
+            world.set_character_input(&character, wish, input.jump.then_some(JUMP_SPEED));
         }
 
         self.write(play).accumulator += dt.clamp(0.0, 0.1);
@@ -178,7 +185,7 @@ mod tests {
 
     fn play_for(controller: &PlayController, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PhysicsWorld, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
-            controller.advance(play, scene, world, 1.0 / 60.0);
+            controller.advance(play, scene, world, 1.0 / 60.0, PlayInput::default());
         }
     }
 
@@ -230,7 +237,7 @@ mod tests {
         let mut play = PlayModel::default();
         let mut world = PlayController.start(&mut play, &scene);
 
-        PlayController.advance(&mut play, &mut scene, &mut world, 5.0); // a frame that lasted 5 seconds
+        PlayController.advance(&mut play, &mut scene, &mut world, 5.0, PlayInput::default()); // a frame that lasted 5 seconds
 
         // At most 5 steps of 1/60 s were made, and the time that could not be caught up is forgotten.
         assert!((play.data().elapsed - 5.0 / 60.0).abs() < 1e-4, "elapsed {}", play.data().elapsed);
@@ -325,6 +332,58 @@ mod tests {
                 assert!(flat < 2.0 || flat > 88.0, "turned {:?}", transform.rotation);
                 assert!(transform.rotation.x.abs() < 2.0 && transform.rotation.y.abs() < 2.0, "{:?}", transform.rotation);
             }
+            other => panic!("expected a transform, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_keys_walk_and_jump_every_character_and_the_position_is_written_into_the_scene() {
+        let (mut scene, mut ids, _cube) = scene_with_physics();
+        let hero = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Character, None).unwrap();
+        let mut play = PlayModel::default();
+        let mut world = PlayController.start(&mut play, &scene);
+
+        // Let it land (the preset stands at z = -3, away from the cube that lands in the middle), then hold "right" (D)
+        // for one second.
+        play_for(&PlayController, &mut play, &mut scene, &mut world, 1.0);
+
+        let start = position(&scene, &hero);
+
+        for _ in 0..60 {
+            PlayController.advance(&mut play, &mut scene, &mut world, 1.0 / 60.0, PlayInput { x: 1.0, z: 0.0, jump: false });
+        }
+
+        let walked = position(&scene, &hero);
+
+        assert!((walked.0 - start.0 - WALK_SPEED).abs() < 0.3, "walked from {start:?} to {walked:?}");
+
+        // Pressing Space once lifts it off the ground.
+        PlayController.advance(&mut play, &mut scene, &mut world, 1.0 / 60.0, PlayInput { x: 0.0, z: 0.0, jump: true });
+
+        for _ in 0..15 {
+            PlayController.advance(&mut play, &mut scene, &mut world, 1.0 / 60.0, PlayInput::default());
+        }
+
+        assert!(position(&scene, &hero).1 > walked.1 + 0.5, "it should be in the air");
+
+        // Diagonal walking is not faster than straight walking.
+        let before = position(&scene, &hero);
+
+        for _ in 0..30 {
+            PlayController.advance(&mut play, &mut scene, &mut world, 1.0 / 60.0, PlayInput { x: -1.0, z: 1.0, jump: false });
+        }
+
+        let after = position(&scene, &hero);
+        let flat = ((after.0 - before.0).powi(2) + (after.2 - before.2).powi(2)).sqrt();
+
+        assert!(flat < WALK_SPEED * 0.5 * 1.1, "walked {flat} in half a second");
+    }
+
+    fn position(scene: &SceneModel, object: &AssetUuid) -> (f32, f32, f32) {
+        let found = query::find_object(&scene.data().objects, object).unwrap();
+
+        match &found.components[0].data {
+            ComponentData::Transform(transform) => (transform.position.x, transform.position.y, transform.position.z),
             other => panic!("expected a transform, got {other:?}"),
         }
     }

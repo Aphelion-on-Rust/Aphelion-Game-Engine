@@ -21,7 +21,7 @@ use flux_engine::physics::extract_colliders;
 use flux_engine::scene::{ComponentData, SceneData};
 use flux_grp::backend::RenderBackend;
 use flux_grp::frame::{collect, fallback_camera, find_game_camera, TextureImage};
-use flux_grp::gizmos::{collider_lines, joint_lines};
+use flux_grp::gizmos::{character_lines, collider_lines, joint_lines};
 use flux_grp::software::SoftwareRenderer;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -106,6 +106,7 @@ pub fn show(ui: &mut egui::Ui, cache: &mut ViewCache, kind: ViewKind, models: &E
 
             // Joints of the selected objects: the anchor, the line to the other side and the axis.
             frame.lines.extend(joint_lines(scene, selected));
+            frame.lines.extend(character_lines(scene, selected));
         }
 
         frame.textures = textures;

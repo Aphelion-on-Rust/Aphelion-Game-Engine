@@ -13,6 +13,8 @@ live). Press **Stop** and the scene is put back exactly as it was.
   instead of freezing.
 - After each frame the new positions and rotations of the bodies are written into the Transforms. A Transform holds a
   position and rotation inside its parent, so the world values are converted back (an object that moves under a parent works).
+- **Characters** (objects with a CharacterBody, see `docs/PHYSICS.md`) follow the keys: **W A S D** or the **arrow keys** walk
+  along X and Z (4 m/s, diagonals are not faster), **Space** jumps. Not while you are typing in a text box.
 - **Pause** freezes the game. **Resume** continues.
 - **Stop** brings the saved copy back. Anything that happened while playing is gone.
 
@@ -37,6 +39,7 @@ with the scripting host.
 1. Open a project (or the demo), then **+ Create > Floor**, **Physics Cube** and **Physics Sphere**.
 2. Press Play. The cube and the sphere fall onto the floor.
 3. Press Stop. They are back up in the air where you put them.
+4. Add a **Character** too, press Play and walk it around with WASD, jump with Space.
 
 ## Files
 

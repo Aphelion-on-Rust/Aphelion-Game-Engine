@@ -22,6 +22,51 @@ or run yet. The tests are written, not run. The first `cargo check` and `cargo t
 
 ---
 
+## v0.1.8-alpha (2026-11-20)
+
+Step 8f: the character controller. A capsule that walks, slides along walls, climbs steps, follows slopes and jumps, and WASD and Space to try it in Play mode.
+
+### Ticket index
+
+- [PR] Step 8f: Character controller
+- [REFACTOR] Play mode passes the keys to the physics world
+
+### Tickets
+
+#### [PR] Step 8f: Character controller
+- **Labels:** `feature`, `engine`, `grp`, `editor`
+- **Date:** 2026-11-20
+- **Description:** A CharacterBody component makes an object a walking character, moved by a wanted speed and a jump request, and the editor lets you walk it around in Play mode.
+
+**Changes**
+- **engine:** `CharacterBody` component: height, radius, center, step height and the steepest slope it can stand on. It is in the Add Component list, has Inspector fields, and **+ Create > Character** makes a ready-made one.
+- **engine:** `CharacterController`: walks sideways and is pushed out of what it hits (so it slides along walls), climbs ledges up to the step height, falls with gravity, jumps, is stopped by ground and ceilings, follows the ground down slopes and steps, and tells if it stands on ground that is not too steep (steeper ground makes it slide). Triggers and its own colliders are never in its way.
+- **engine:** characters in the physics world (`add_character`, `set_character_input`, `characters`, `character_grounded`). A character is a kinematic capsule to everything else, so dynamic bodies can't go through it. `from_scene` builds characters from the component and ignores the object's own Body3D and colliders.
+- **grp:** `character_lines` draws the capsule of the selected characters (light blue), shown in the Scene view.
+- **editor:** in Play mode W A S D or the arrow keys walk every character along X and Z (4 m/s, diagonals not faster), Space jumps. It is ignored while you type in a text box.
+
+**Tests**
+- **engine:** falling, landing and standing, walking at the wanted speed, stopping at a wall and sliding along it, climbing a low ledge and not a high one, walking down a small step, a jump (height, landing, a jump in the air ignored), a ceiling stopping a jump, gentle and steep slopes, triggers and its own collider ignored, the capsule collider. In the world: landing, walking, jumping, a ball stopped by a character, standing on a box, and a character built from a scene.
+- **grp:** the capsule outline of a selected character.
+- **editor:** the keys walk and jump a character and its position is written into the scene, and diagonals are not faster.
+
+**Docs**
+- `docs/PHYSICS.md` (characters), `docs/PLAY_MODE.md`, `docs/EDITOR_UI.md`.
+
+**Known issues**
+- The capsule always stands up straight, and the character does not turn by itself (turning it is up to game code or scripts).
+- It does not ride on moving platforms, and it does not push boxes.
+- On ground that is too steep it slides slowly down instead of at the speed gravity would give.
+- A very thin wall (thinner than a few millimeters) can still be missed at high speed.
+- The keys walk along the world axes, not along where the camera looks, until scripts take over.
+
+#### [REFACTOR] Play mode passes the keys to the physics world
+- **Labels:** `refactor`, `editor`
+- **Done in:** Step 8f (Character controller)
+- **Description:** `PlayController::advance` now takes a `PlayInput` (the keys as a walking direction and a jump). The app reads the keys and gives them to the controller, which tells every character in the world. The physics world and the play controller never read the keyboard themselves.
+
+---
+
 ## v0.1.7-alpha (2026-11-20)
 
 Step 8e: joints. Fixed, ball, hinge, slider and spring joints between two objects or between an object and the world.

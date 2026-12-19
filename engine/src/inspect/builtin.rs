@@ -8,7 +8,7 @@
 use super::interface::{FieldAttribute, FieldDescriptor, FieldKind, FieldValue};
 use crate::identity::AssetUuid;
 use crate::components::{
-    Body3DData, BodyKind, Collider3DData, ColliderShape, Joint3DData, JointKind, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
+    Body3DData, BodyKind, CharacterBodyData, Collider3DData, ColliderShape, Joint3DData, JointKind, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
     SpriteDrawData, ViewCameraData,
 };
 use crate::math::{Rgba, Vec2, Vec3};
@@ -413,6 +413,25 @@ fn collider_fields() -> &'static [Field<Collider3DData>] {
     })
 }
 
+fn character_fields() -> &'static [Field<CharacterBodyData>] {
+    static FIELDS: OnceLock<Vec<Field<CharacterBodyData>>> = OnceLock::new();
+
+    FIELDS.get_or_init(|| {
+        vec![
+            float("height", vec![min(0.1), tooltip("The whole height, round ends included")], |c: &CharacterBodyData| c.height, |c, v| c.height = v),
+            float("radius", vec![min(0.05)], |c: &CharacterBodyData| c.radius, |c, v| c.radius = v),
+            vec3("center", vec![tooltip("Where the middle of the capsule is, in the object's own space")], |c: &CharacterBodyData| c.center, |c, v| c.center = v),
+            float("step_height", vec![min(0.0), tooltip("The highest ledge it walks up without jumping")], |c: &CharacterBodyData| c.step_height, |c, v| c.step_height = v),
+            float(
+                "max_slope_degrees",
+                vec![range(0.0, 89.0), tooltip("The steepest slope it can stand on. Steeper ground makes it slide")],
+                |c: &CharacterBodyData| c.max_slope_degrees,
+                |c, v| c.max_slope_degrees = v,
+            ),
+        ]
+    })
+}
+
 fn joint_fields() -> &'static [Field<Joint3DData>] {
     static FIELDS: OnceLock<Vec<Field<Joint3DData>>> = OnceLock::new();
 
@@ -521,6 +540,7 @@ pub fn builtin_schema(data: &ComponentData) -> Option<Vec<FieldDescriptor>> {
         ComponentData::Collider3D(_) => describe_all(collider_fields()),
         ComponentData::Body3D(_) => describe_all(body_fields()),
         ComponentData::Joint3D(_) => describe_all(joint_fields()),
+        ComponentData::CharacterBody(_) => describe_all(character_fields()),
         ComponentData::Script(_) => return None,
     })
 }
@@ -537,6 +557,7 @@ pub fn builtin_get(data: &ComponentData, name: &str) -> Option<FieldValue> {
         ComponentData::Collider3D(d) => get_from(collider_fields(), d, name),
         ComponentData::Body3D(d) => get_from(body_fields(), d, name),
         ComponentData::Joint3D(d) => get_from(joint_fields(), d, name),
+        ComponentData::CharacterBody(d) => get_from(character_fields(), d, name),
         ComponentData::Script(_) => None,
     }
 }
@@ -553,6 +574,7 @@ pub fn builtin_set(data: &mut ComponentData, name: &str, value: FieldValue) -> R
         ComponentData::Collider3D(d) => set_in(collider_fields(), d, name, value),
         ComponentData::Body3D(d) => set_in(body_fields(), d, name, value),
         ComponentData::Joint3D(d) => set_in(joint_fields(), d, name, value),
+        ComponentData::CharacterBody(d) => set_in(character_fields(), d, name, value),
         ComponentData::Script(_) => Err("a script's fields come from its schema".to_string()),
     }
 }
@@ -573,6 +595,7 @@ mod tests {
             ComponentData::Collider3D(Collider3DData::default()),
             ComponentData::Body3D(Body3DData::default()),
             ComponentData::Joint3D(Joint3DData::default()),
+            ComponentData::CharacterBody(CharacterBodyData::default()),
         ]
     }
 

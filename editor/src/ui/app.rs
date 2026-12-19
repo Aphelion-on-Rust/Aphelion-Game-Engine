@@ -7,7 +7,7 @@ use crate::keybinds::query::triggered_actions;
 use crate::number_field::query::cursor_icon;
 use crate::number_field::{wrapped_x, CursorIcon, DragPhase, NumberFieldController};
 use crate::play::query::in_play_mode;
-use crate::play::{PlayController, PlayRequest};
+use crate::play::{PlayController, PlayInput, PlayRequest};
 use crate::project_io;
 use crate::theme::query::active_theme;
 use crate::theme::ThemeData;
@@ -311,7 +311,26 @@ impl eframe::App for EditorApp {
         if let Some(world) = &mut self.play_world {
             let dt = ctx.input(|state| state.stable_dt);
 
-            PlayController.advance(&mut self.models.play, &mut self.models.scene, world, dt);
+            // W A S D or the arrow keys walk, Space jumps. Not while typing in a text box.
+            let input = if ctx.wants_keyboard_input() {
+                PlayInput::default()
+            } else {
+                ctx.input(|state| {
+                    let axis = |positive: &[egui::Key], negative: &[egui::Key]| {
+                        let pressed = |keys: &[egui::Key]| keys.iter().any(|key| state.key_down(*key));
+
+                        (pressed(positive) as i32 - pressed(negative) as i32) as f32
+                    };
+
+                    PlayInput {
+                        x: axis(&[egui::Key::D, egui::Key::ArrowRight], &[egui::Key::A, egui::Key::ArrowLeft]),
+                        z: axis(&[egui::Key::W, egui::Key::ArrowUp], &[egui::Key::S, egui::Key::ArrowDown]),
+                        jump: state.key_pressed(egui::Key::Space),
+                    }
+                })
+            };
+
+            PlayController.advance(&mut self.models.play, &mut self.models.scene, world, dt, input);
             // Keep drawing while the game runs, even when nothing else happens.
             ctx.request_repaint();
         }
