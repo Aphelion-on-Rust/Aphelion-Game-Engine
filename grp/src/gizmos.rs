@@ -3,7 +3,7 @@
 //! joint holds, a line to where it holds on to the other object, and the axis of a hinge or slider.
 
 use crate::frame::RenderLine;
-use flux_engine::components::{ColliderShape, JointKind};
+use flux_engine::components::{Collider2DShape, ColliderShape, JointKind};
 use flux_engine::identity::AssetUuid;
 use flux_engine::physics::WorldCollider;
 use flux_engine::scene::transform::world_matrix;
@@ -121,6 +121,73 @@ pub fn collider_lines(collider: &WorldCollider, color: [f32; 4]) -> Vec<RenderLi
     }
 
     outline.lines
+}
+
+/// The outline of the 2D colliders of the selected objects, flat in the XY plane at the object's own Z:
+/// green, or cyan for a trigger. A box is a rectangle, a circle is a circle, a capsule is a stadium.
+pub fn collider2d_lines(scene: &SceneData, selected: &[AssetUuid]) -> Vec<RenderLine> {
+    let mut lines = Vec::new();
+
+    for object in scene.objects.iter().filter(|object| selected.contains(&object.uuid)) {
+        let Some(matrix) = world_matrix(&scene.objects, &object.uuid) else {
+            continue;
+        };
+        let (scale, rotation, _) = matrix.to_scale_rotation_translation();
+        let scale = scale.abs();
+
+        if scale.x <= 1e-6 || scale.y <= 1e-6 {
+            continue;
+        }
+
+        let turn = glam::Quat::from_rotation_z(rotation.to_euler(glam::EulerRot::YXZ).2);
+
+        for entry in &object.components {
+            let ComponentData::Collider2D(collider) = &entry.data else {
+                continue;
+            };
+
+            let middle = matrix.transform_point3(Vec3::new(collider.offset.x, collider.offset.y, 0.0));
+            let color = if collider.trigger { [0.2, 0.85, 1.0, 1.0] } else { [0.3, 1.0, 0.4, 1.0] };
+            let mut segment = |from: Vec3, to: Vec3| lines.push(RenderLine { from: middle + turn * from, to: middle + turn * to, color });
+            // Points on a circle (or part of one) around `center`, as `count` pieces.
+            let mut arc = |center: Vec3, radius: f32, from: f32, to: f32, count: usize, segment: &mut dyn FnMut(Vec3, Vec3)| {
+                let point = |step: usize| {
+                    let angle = from + (to - from) * step as f32 / count as f32;
+
+                    center + Vec3::new(angle.cos(), angle.sin(), 0.0) * radius
+                };
+
+                for step in 0..count {
+                    segment(point(step), point(step + 1));
+                }
+            };
+
+            match collider.shape {
+                Collider2DShape::Box => {
+                    let (x, y) = (collider.size.x * scale.x * 0.5, collider.size.y * scale.y * 0.5);
+                    let corners = [Vec3::new(-x, -y, 0.0), Vec3::new(x, -y, 0.0), Vec3::new(x, y, 0.0), Vec3::new(-x, y, 0.0)];
+
+                    for index in 0..4 {
+                        segment(corners[index], corners[(index + 1) % 4]);
+                    }
+                }
+                Collider2DShape::Circle => {
+                    arc(Vec3::ZERO, collider.radius * scale.x.max(scale.y), 0.0, 2.0 * PI, SEGMENTS, &mut segment);
+                }
+                Collider2DShape::Capsule => {
+                    let radius = collider.radius * scale.x;
+                    let half = (collider.height * scale.y * 0.5 - radius).max(0.0);
+
+                    segment(Vec3::new(radius, -half, 0.0), Vec3::new(radius, half, 0.0));
+                    segment(Vec3::new(-radius, -half, 0.0), Vec3::new(-radius, half, 0.0));
+                    arc(Vec3::new(0.0, half, 0.0), radius, 0.0, PI, SEGMENTS / 2, &mut segment);
+                    arc(Vec3::new(0.0, -half, 0.0), radius, PI, 2.0 * PI, SEGMENTS / 2, &mut segment);
+                }
+            }
+        }
+    }
+
+    lines
 }
 
 /// The outline of the capsule of each selected object that has a CharacterBody (light blue).
@@ -348,5 +415,64 @@ mod tests {
         let top = lines.iter().flat_map(|line| [line.from.y, line.to.y]).fold(f32::MIN, f32::max);
 
         assert!((top - 1.0).abs() < 1e-4);
+    }
+
+    // ----- 2D colliders -----
+
+    fn scene_with_2d_collider(shape: Collider2DShape, z: f32) -> (flux_engine::scene::SceneModel, AssetUuid) {
+        use flux_engine::components::Collider2DData;
+        use flux_engine::mivc::Model;
+        use flux_engine::scene::SceneController;
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let object = SceneController.create_object(&mut scene, &mut ids, "Flat", None).unwrap();
+        let transform = flux_engine::scene::query::find_object(&scene.data().objects, &object).unwrap().components[0].id;
+
+        SceneController
+            .update_component(&mut scene, &object, transform, |data| {
+                if let ComponentData::Transform(transform) = data {
+                    transform.position = flux_engine::math::Vec3::new(1.0, 2.0, z);
+                }
+            })
+            .unwrap();
+        SceneController
+            .add_component(&mut scene, &mut ids, &object, ComponentData::Collider2D(Collider2DData { shape, ..Default::default() }))
+            .unwrap();
+
+        (scene, object)
+    }
+
+    #[test]
+    fn each_2d_shape_has_the_expected_number_of_lines_and_stays_flat_at_the_z_of_its_object() {
+        use flux_engine::mivc::Model;
+
+        for (shape, count) in [(Collider2DShape::Box, 4), (Collider2DShape::Circle, SEGMENTS), (Collider2DShape::Capsule, 2 + SEGMENTS)] {
+            let (scene, object) = scene_with_2d_collider(shape, 3.0);
+            let lines = collider2d_lines(scene.data(), &[object]);
+
+            assert_eq!(lines.len(), count, "{shape:?}");
+            assert!(lines.iter().all(|line| line.from.z == 3.0 && line.to.z == 3.0), "{shape:?} should be flat at z = 3");
+            assert!(collider2d_lines(scene.data(), &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_2d_box_is_outlined_as_a_rectangle_around_its_object() {
+        use flux_engine::mivc::Model;
+
+        let (scene, object) = scene_with_2d_collider(Collider2DShape::Box, 0.0);
+        let lines = collider2d_lines(scene.data(), &[object]);
+        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+
+        for line in &lines {
+            for point in [line.from, line.to] {
+                low = low.min(point);
+                high = high.max(point);
+            }
+        }
+
+        // The box is 1 x 1 around the object at (1, 2).
+        assert!((low - Vec3::new(0.5, 1.5, 0.0)).length() < 1e-5 && (high - Vec3::new(1.5, 2.5, 0.0)).length() < 1e-5);
     }
 }

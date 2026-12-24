@@ -1,8 +1,8 @@
 # Physics
 
-Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**. Step 8e adds **joints**. Step 8f adds the **character controller**.
+Step 8a is the base: **colliders**, **bodies** and **raycasts**. Step 8b makes bodies **move and collide**. Step 8d makes them **turn**. Step 8e adds **joints**. Step 8f adds the **character controller**. Step 8g adds **2D physics**.
 Step 8c connects it to the editor: press Play to see it (`docs/PLAY_MODE.md`).
-Still to come: 2D physics, wheels, mesh and terrain colliders.
+Still to come: wheels, and mesh and terrain colliders (they need meshes and terrain to exist first).
 
 ## Components
 
@@ -28,6 +28,8 @@ pushes others, `Static` never moves), `mass`, `gravity_scale`, `linear_damping`,
 
 **CharacterBody** makes an object a walking character, see *Characters* below.
 
+**Collider2D**, **Body2D** and **Joint2D** are the same things for 2D, see *2D physics* below.
+
 The Create menu has three ready-made objects: **Physics Cube**, **Physics Sphere** and **Floor**.
 
 ## Simulation (`flux_engine::physics::PhysicsWorld`)
@@ -52,6 +54,31 @@ An object with a collider but no Body3D is **static**. `world.step(dt)` moves ti
 How two shapes are tested: each shape can say which of its points is farthest in any direction (`convex.rs`), and
 GJK and EPA (`gjk.rs`) use that to find out if two shapes overlap and the shortest way to push them apart.
 It works the same for all five shapes and every pair of them.
+
+## 2D physics (8g)
+
+2D objects live in the **XY plane**. They are not a separate physics engine: a 2D body is a 3D body that is kept in the plane
+(no moving along Z, only turning around Z), so everything above (collisions, friction, bounce, turning, triggers,
+events, joints) works the same way.
+
+| Component   | What it is |
+|-------------|------------|
+| `Collider2D` | `Box` (`size`), `Circle` (`radius`) or `Capsule` (`radius`, `height`, standing along Y), with `offset`, `trigger`, `friction`, `bounciness` |
+| `Body2D`    | like Body3D: `kind` (Dynamic, Kinematic, Static), `mass`, `gravity_scale`, damping, and `freeze_rotation` (a body that never turns) |
+| `Joint2D`   | `Fixed`, `Hinge` (turns around Z, limits in degrees), `Slider` (along `axis`, limits in meters), `Spring`; the same fields as Joint3D without the 3D axis |
+
+- **The Z of a 2D object does not matter** for what it hits: a ball at Z = 5 lands on a floor at Z = 0. Its own Z is remembered
+  and given back, so drawing order (sprites in front of each other) is not touched by physics.
+- **Scale** makes the shape bigger: a box by X and Y, a circle by the bigger of the two, a capsule's radius by X and its height by Y.
+- An object with any 2D component is a 2D object. A Collider2D without a Body2D never moves.
+- 2D and 3D objects can be in the same scene. A 2D object is flat in the plane, so it is not meant to touch 3D things.
+- The Create menu has **Physics 2D Box**, **Physics 2D Circle** and **Floor 2D**. In the editor the outline of the selected 2D
+  colliders is drawn flat at the object's Z.
+- In code: the same `PhysicsWorld`, with `BodyParams::plane = Some(z)` for a 2D body, and `extract_colliders_2d` for the shapes.
+
+**Limits:** no polygon collider yet (only boxes, circles and capsules), no 2D character controller (the character controller is
+3D, 2D platformer movement is done by giving a Body2D a velocity), and the 2D presets use a square sprite for the circle
+(until there is a circle picture).
 
 ## Characters (8f)
 
@@ -154,6 +181,8 @@ Select an object with a collider and its outline is drawn in the Scene view: **g
 - `engine/src/physics/manifold.rs` the contact points
 - `engine/src/physics/sim.rs` the physics world (bodies, contacts, joints, characters)
 - `engine/src/physics/character.rs` the character controller
+- `engine/src/components/collider2d.rs`, `body2d.rs`, `joint2d.rs` the 2D data
+- `engine/src/physics/world.rs` also turns 2D colliders into flat shapes (`extract_colliders_2d`)
 - `engine/src/components/character.rs` the CharacterBody data
 - `engine/src/components/joint.rs` the Joint3D data
 - `grp/src/gizmos.rs` also draws joints

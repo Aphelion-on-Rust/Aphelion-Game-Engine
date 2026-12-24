@@ -22,6 +22,53 @@ or run yet. The tests are written, not run. The first `cargo check` and `cargo t
 
 ---
 
+## v0.1.9-alpha (2026-11-21)
+
+Step 8g: 2D physics. Colliders, bodies and joints for 2D objects, which live in the XY plane.
+
+### Ticket index
+
+- [PR] Step 8g: 2D physics
+- [REFACTOR] 2D bodies are 3D bodies kept in a plane
+
+### Tickets
+
+#### [PR] Step 8g: 2D physics
+- **Labels:** `feature`, `engine`, `grp`, `editor`
+- **Date:** 2026-11-21
+- **Description:** `Collider2D`, `Body2D` and `Joint2D` components, simulated by the same physics world as the 3D ones, with the outlines of selected 2D colliders in the Scene view and three new Create menu objects.
+
+**Changes**
+- **engine:** `Collider2D` (Box, Circle, Capsule, with offset, trigger, friction and bounciness), `Body2D` (Dynamic, Kinematic or Static, mass, gravity scale, damping, freeze rotation) and `Joint2D` (Fixed, Hinge, Slider, Spring). They are in the Add Component list and have Inspector fields that show only what the chosen shape or kind uses.
+- **engine:** `extract_colliders_2d` turns the 2D colliders of a scene into flat shapes in the XY plane (a box is a deep box, a circle a ball, a capsule a capsule), and `extract_colliders` ignores them (and the other way round).
+- **engine:** 2D objects keep to the plane: `BodyParams::plane`, no moving along Z, no turning around X or Y. The Z of a 2D object does not matter for what it hits and is given back when positions are read, so a ball at Z = 5 lands on a floor at Z = 0.
+- **engine:** `from_scene` builds 2D objects (a Collider2D without a Body2D never moves) and 2D joints (a hinge turns around Z, a slider moves along its axis).
+- **engine:** three Create menu objects: Physics 2D Box, Physics 2D Circle and Floor 2D.
+- **grp:** `collider2d_lines` draws the outline of the 2D colliders of the selected objects, flat at the object's Z.
+- **editor:** the Scene view shows those outlines, and Play mode runs 2D objects like the others.
+
+**Tests**
+- **engine:** a 2D box and circle land and rest on a 2D floor, the Z of a 2D object is ignored and given back, a tilted 2D box falls over and lies flat, frozen rotation never turns, a 2D hinge makes a pendulum in the plane, a planar body in a 3D world never leaves its plane; 2D extraction of each shape (and 3D extraction ignoring 2D); the 2D presets.
+- **grp:** the number of outline lines of each 2D shape, flat at the Z of the object, and a box outlined as a rectangle.
+- **editor:** a 2D box falls in Play mode, keeps its Z and stays in the plane.
+
+**Docs**
+- `docs/PHYSICS.md` (2D physics), `docs/PLAY_MODE.md`, `docs/EDITOR_UI.md`.
+
+**Known issues**
+- No polygon collider yet, only boxes, circles and capsules.
+- No 2D character controller. The character controller is 3D, and WASD in Play mode only drives 3D characters.
+- The Physics 2D Circle preset shows a square sprite until there is a circle picture.
+- 2D and 3D objects are not meant to touch each other.
+- Wheels and mesh and terrain colliders are still to do (they need meshes and terrain).
+
+#### [REFACTOR] 2D bodies are 3D bodies kept in a plane
+- **Labels:** `refactor`, `engine`
+- **Done in:** Step 8g (2D physics)
+- **Description:** There is no second physics engine. A 2D body is a body of the same world with a `plane` set: after every integration and every contact pass, its Z speed and its turning around X and Y are removed and its Z is put back to 0, and its inertia only allows turning around Z. Collisions, friction, bounce, joints and events are shared with 3D.
+
+---
+
 ## v0.1.8-alpha (2026-11-20)
 
 Step 8f: the character controller. A capsule that walks, slides along walls, climbs steps, follows slopes and jumps, and WASD and Space to try it in Play mode.

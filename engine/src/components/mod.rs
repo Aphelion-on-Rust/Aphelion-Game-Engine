@@ -30,19 +30,25 @@ macro_rules! named_enum {
 }
 
 pub mod body;
+pub mod body2d;
 pub mod camera;
 pub mod character;
 pub mod collider;
+pub mod collider2d;
 pub mod joint;
+pub mod joint2d;
 pub mod light;
 pub mod mesh_draw;
 pub mod sprite_draw;
 
 pub use body::{Body3DData, BodyKind};
+pub use body2d::Body2DData;
 pub use camera::{Projection, ViewCameraData};
 pub use character::CharacterBodyData;
 pub use collider::{Collider3DData, ColliderShape};
+pub use collider2d::{Collider2DData, Collider2DShape};
 pub use joint::{Joint3DData, JointKind};
+pub use joint2d::{Joint2DData, Joint2DKind};
 pub use light::{LightData, LightKind};
 pub use mesh_draw::{MeshDrawData, PrimitiveMesh};
 pub use sprite_draw::SpriteDrawData;

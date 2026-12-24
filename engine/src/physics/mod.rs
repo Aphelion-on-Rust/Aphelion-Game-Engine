@@ -19,4 +19,4 @@ pub mod world;
 pub use character::{CharacterController, CharacterSettings, StepResult};
 pub use raycast::{raycast, RayHit};
 pub use sim::{BodyParams, JointParams, PhysicsEvent, PhysicsEventKind, PhysicsSettings, PhysicsWorld};
-pub use world::{extract_colliders, WorldCollider};
+pub use world::{extract_colliders, extract_colliders_2d, WorldCollider, PLANE_DEPTH};

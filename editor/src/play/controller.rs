@@ -387,4 +387,30 @@ mod tests {
             other => panic!("expected a transform, got {other:?}"),
         }
     }
+
+    #[test]
+    fn a_2d_box_falls_in_play_mode_and_keeps_its_z_and_stays_in_the_plane() {
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+
+        SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Floor2D, None).unwrap();
+
+        let square = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DBox, None).unwrap();
+        let mut play = PlayModel::default();
+        let mut world = PlayController.start(&mut play, &scene);
+
+        play_for(&PlayController, &mut play, &mut scene, &mut world, 3.0);
+
+        let found = query::find_object(&scene.data().objects, &square).unwrap();
+
+        match &found.components[0].data {
+            ComponentData::Transform(transform) => {
+                // The floor's top is at y = -1.8, so the box (1 high) rests with its middle at -1.3.
+                assert!((transform.position.y + 1.3).abs() < 0.05, "{:?}", transform.position);
+                assert_eq!(transform.position.z, 0.0);
+                assert!(transform.rotation.x.abs() < 0.5 && transform.rotation.y.abs() < 0.5, "{:?}", transform.rotation);
+            }
+            other => panic!("expected a transform, got {other:?}"),
+        }
+    }
 }

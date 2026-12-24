@@ -2,7 +2,7 @@
 
 use super::interface::{ComponentData, TransformData};
 use crate::components::{
-    Body3DData, BodyKind, CharacterBodyData, Collider3DData, ColliderShape, LightData, LightKind, MeshDrawData, PrimitiveMesh, SpriteDrawData,
+    Body2DData, Body3DData, BodyKind, CharacterBodyData, Collider2DData, Collider2DShape, Collider3DData, ColliderShape, LightData, LightKind, MeshDrawData, PrimitiveMesh, SpriteDrawData,
     ViewCameraData,
 };
 use crate::math::Vec3;
@@ -27,10 +27,15 @@ pub enum ObjectPreset {
     Floor,
     /// A capsule you can walk around with (WASD and Space in Play mode).
     Character,
+    /// A square that falls and can be hit, in 2D (sprite, 2D collider and 2D body).
+    Physics2DBox,
+    Physics2DCircle,
+    /// A flat solid platform in 2D that never moves.
+    Floor2D,
 }
 
 impl ObjectPreset {
-    pub const ALL: [ObjectPreset; 15] = [
+    pub const ALL: [ObjectPreset; 18] = [
         ObjectPreset::Empty,
         ObjectPreset::Cube,
         ObjectPreset::Sphere,
@@ -46,6 +51,9 @@ impl ObjectPreset {
         ObjectPreset::PhysicsSphere,
         ObjectPreset::Floor,
         ObjectPreset::Character,
+        ObjectPreset::Physics2DBox,
+        ObjectPreset::Physics2DCircle,
+        ObjectPreset::Floor2D,
     ];
 
     /// The name of the new object.
@@ -66,6 +74,9 @@ impl ObjectPreset {
             ObjectPreset::PhysicsSphere => "Physics Sphere",
             ObjectPreset::Floor => "Floor",
             ObjectPreset::Character => "Character",
+            ObjectPreset::Physics2DBox => "2D Box",
+            ObjectPreset::Physics2DCircle => "2D Circle",
+            ObjectPreset::Floor2D => "2D Floor",
         }
     }
 
@@ -84,6 +95,12 @@ impl ObjectPreset {
             ObjectPreset::PhysicsCube => transform.position = Vec3::new(0.0, 5.0, 0.0),
             ObjectPreset::PhysicsSphere => transform.position = Vec3::new(1.0, 6.5, 0.0),
             ObjectPreset::Character => transform.position = Vec3::new(0.0, 1.0, -3.0),
+            ObjectPreset::Physics2DBox => transform.position = Vec3::new(0.0, 3.0, 0.0),
+            ObjectPreset::Physics2DCircle => transform.position = Vec3::new(0.5, 4.5, 0.0),
+            ObjectPreset::Floor2D => {
+                transform.position = Vec3::new(0.0, -2.0, 0.0);
+                transform.scale = Vec3::new(10.0, 0.4, 1.0);
+            }
             _ => {}
         }
 
@@ -120,6 +137,22 @@ impl ObjectPreset {
             ObjectPreset::Character => vec![
                 ComponentData::MeshDraw(MeshDrawData { mesh: PrimitiveMesh::Capsule, ..Default::default() }),
                 ComponentData::CharacterBody(CharacterBodyData::default()),
+            ],
+            ObjectPreset::Physics2DBox => vec![
+                ComponentData::SpriteDraw(SpriteDrawData::default()),
+                ComponentData::Collider2D(Collider2DData::default()),
+                ComponentData::Body2D(Body2DData::default()),
+            ],
+            ObjectPreset::Physics2DCircle => vec![
+                ComponentData::SpriteDraw(SpriteDrawData::default()),
+                ComponentData::Collider2D(Collider2DData { shape: Collider2DShape::Circle, ..Default::default() }),
+                ComponentData::Body2D(Body2DData::default()),
+            ],
+            // The sprite and the collider are both 1 x 1, and the scale of the object makes them 10 x 0.4.
+            ObjectPreset::Floor2D => vec![
+                ComponentData::SpriteDraw(SpriteDrawData::default()),
+                ComponentData::Collider2D(Collider2DData::default()),
+                ComponentData::Body2D(Body2DData { kind: BodyKind::Static, ..Default::default() }),
             ],
             ObjectPreset::Floor => vec![
                 ComponentData::MeshDraw(MeshDrawData { mesh: PrimitiveMesh::Plane, ..Default::default() }),
@@ -177,5 +210,16 @@ mod tests {
             ComponentData::Body3D(body) => assert_eq!(body.kind, BodyKind::Static),
             other => panic!("expected a body, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_2d_presets_have_a_sprite_a_2d_collider_and_a_2d_body() {
+        for preset in [ObjectPreset::Physics2DBox, ObjectPreset::Physics2DCircle, ObjectPreset::Floor2D] {
+            let kinds: Vec<&'static str> = preset.components().iter().map(|component| component.type_name()).collect();
+
+            assert_eq!(kinds, vec!["SpriteDraw", "Collider2D", "Body2D"], "{preset:?}");
+        }
+
+        assert_eq!(ObjectPreset::Floor2D.transform().scale, Vec3::new(10.0, 0.4, 1.0));
     }
 }

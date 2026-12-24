@@ -11,6 +11,8 @@
 //! - Triggers are not solid. They only report when something enters or leaves them.
 //! - Characters (`add_character`) walk by game code's wish: they slide along walls, climb steps, follow slopes and jump.
 //!   To everything else they are a kinematic capsule: dynamic bodies can't go through them.
+//! - 2D bodies are the same thing kept in the XY plane (`BodyParams::plane`): they only turn around Z, the Z of the
+//!   object is ignored for what they hit and given back when positions are read.
 //! - Joints (`add_joint`) hold two bodies together in different ways: fixed, ball, hinge, slider and spring.
 //!
 //! Limits: the origin of an object is treated as its center of mass, there is no sleeping or fast-body
@@ -21,12 +23,13 @@ use super::convex::Convex;
 use super::gjk::{overlaps, penetration};
 use super::manifold::contacts;
 use super::raycast::{raycast, RayHit};
-use super::world::{extract_colliders, WorldCollider};
-use crate::components::{BodyKind, ColliderShape, JointKind};
+use super::world::{extract_colliders, extract_colliders_2d, WorldCollider};
+use crate::components::{BodyKind, ColliderShape, Joint2DKind, JointKind};
 use crate::identity::AssetUuid;
 use crate::scene::transform::world_matrix;
+use crate::scene::interface::GameObjectData;
 use crate::scene::{query, ComponentData, SceneData};
-use glam::{Mat3, Quat, Vec3};
+use glam::{EulerRot, Mat3, Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 
@@ -56,6 +59,9 @@ pub struct BodyParams {
     pub angular_damping: f32,
     /// A body that can't turn.
     pub lock_rotation: bool,
+    /// Some(z) makes a 2D body: it stays in the XY plane, only turns around Z, and its Z (given here) is not used for
+    /// collisions and is what `body_position` and `poses` report.
+    pub plane: Option<f32>,
 }
 
 impl Default for BodyParams {
@@ -67,6 +73,7 @@ impl Default for BodyParams {
             linear_damping: 0.0,
             angular_damping: 0.05,
             lock_rotation: false,
+            plane: None,
         }
     }
 }
@@ -114,6 +121,8 @@ struct SimBody {
     gravity_scale: f32,
     linear_damping: f32,
     angular_damping: f32,
+    /// For a 2D body: the Z it is reported at (its real Z is always 0 inside the world).
+    plane: Option<f32>,
     colliders: Vec<SimCollider>,
 }
 
@@ -310,6 +319,14 @@ pub struct PhysicsWorld {
     no_collide: HashSet<Pair>,
 }
 
+/// Where a body is for the outside: a 2D body at its own Z, everything else where it really is.
+fn reported(body: &SimBody) -> Vec3 {
+    match body.plane {
+        Some(z) => Vec3::new(body.position.x, body.position.y, z),
+        None => body.position,
+    }
+}
+
 /// A push of `impulse` at `point`: it moves the bodies and turns them. `a` gets it backwards, `b` forwards.
 fn push(a: &mut SimBody, b: &mut SimBody, point: Vec3, impulse: Vec3, inverse_a: Mat3, inverse_b: Mat3) {
     let (arm_a, arm_b) = (point - a.position, point - b.position);
@@ -338,9 +355,16 @@ impl PhysicsWorld {
     pub fn from_scene(scene: &SceneData, settings: PhysicsSettings) -> Self {
         let mut world = Self::new(settings);
         let colliders = extract_colliders(scene);
+        let colliders_2d = extract_colliders_2d(scene);
 
         for object in &scene.objects {
             if !query::is_active_in_hierarchy(&scene.objects, &object.uuid) {
+                continue;
+            }
+
+            // An object with a 2D collider, body or joint is a 2D object: it keeps to the XY plane.
+            if object.components.iter().any(|entry| matches!(entry.data, ComponentData::Collider2D(_) | ComponentData::Body2D(_) | ComponentData::Joint2D(_))) {
+                world.add_planar_object(scene, object, &colliders_2d);
                 continue;
             }
 
@@ -388,6 +412,7 @@ impl PhysicsWorld {
                     linear_damping: body.linear_damping,
                     angular_damping: body.angular_damping,
                     lock_rotation: body.lock_rotation,
+                    plane: None,
                 },
                 None => BodyParams { kind: BodyKind::Static, ..Default::default() },
             };
@@ -398,6 +423,31 @@ impl PhysicsWorld {
         // Joints go in last, when every body exists. A joint to something that is not in the world is left out.
         for object in &scene.objects {
             for entry in &object.components {
+                // A 2D joint: the same joints, in the XY plane (a hinge turns around Z, a slider moves along `axis`).
+                if let ComponentData::Joint2D(joint) = &entry.data {
+                    let kind = match joint.kind {
+                        Joint2DKind::Fixed => JointKind::Fixed,
+                        Joint2DKind::Hinge => JointKind::Hinge,
+                        Joint2DKind::Slider => JointKind::Slider,
+                        Joint2DKind::Spring => JointKind::Spring,
+                    };
+                    let mut params = JointParams::new(object.uuid, joint.connected, kind);
+                    let unit = if kind == JointKind::Hinge { PI / 180.0 } else { 1.0 };
+
+                    params.anchor_a = Vec3::new(joint.anchor.x, joint.anchor.y, 0.0);
+                    params.anchor_b = Vec3::new(joint.connected_anchor.x, joint.connected_anchor.y, 0.0);
+                    params.axis = if kind == JointKind::Slider { Vec3::new(joint.axis.x, joint.axis.y, 0.0) } else { Vec3::Z };
+                    params.use_limits = joint.use_limits;
+                    params.lower = joint.lower_limit * unit;
+                    params.upper = joint.upper_limit * unit;
+                    params.stiffness = joint.stiffness;
+                    params.damping = joint.damping;
+                    params.rest_length = joint.rest_length;
+                    params.collide_connected = joint.collide_connected;
+                    world.add_joint(params);
+                    continue;
+                }
+
                 let ComponentData::Joint3D(joint) = &entry.data else {
                     continue;
                 };
@@ -424,9 +474,44 @@ impl PhysicsWorld {
         world
     }
 
+    /// A 2D object: a body that keeps to the XY plane. Its Z is remembered and given back, and it only turns around Z.
+    fn add_planar_object(&mut self, scene: &SceneData, object: &GameObjectData, colliders: &[WorldCollider]) {
+        let Some(matrix) = world_matrix(&scene.objects, &object.uuid) else {
+            return;
+        };
+        let (scale, rotation, _) = matrix.to_scale_rotation_translation();
+        let angle = if scale.min_element().abs() > 1e-6 { rotation.to_euler(EulerRot::YXZ).2 } else { 0.0 };
+        let origin = matrix.w_axis.truncate();
+        let body = object.components.iter().find_map(|entry| match &entry.data {
+            ComponentData::Body2D(body) => Some(body.clone()),
+            _ => None,
+        });
+        let params = match body {
+            Some(body) => BodyParams {
+                kind: body.kind,
+                mass: body.mass,
+                gravity_scale: body.gravity_scale,
+                linear_damping: body.linear_damping,
+                angular_damping: body.angular_damping,
+                lock_rotation: body.freeze_rotation,
+                plane: Some(origin.z),
+            },
+            // A 2D collider without a body never moves.
+            None => BodyParams { kind: BodyKind::Static, plane: Some(origin.z), ..Default::default() },
+        };
+        let own: Vec<WorldCollider> = colliders.iter().filter(|collider| collider.object == object.uuid).cloned().collect();
+
+        self.add_body(object.uuid, params, Vec3::new(origin.x, origin.y, 0.0), Quat::from_rotation_z(angle), own);
+    }
+
     /// Adds a body. The colliders are given where they are in the world right now, `position` and `rotation`
     /// are the body's own.
     pub fn add_body(&mut self, object: AssetUuid, params: BodyParams, position: Vec3, rotation: Quat, colliders: Vec<WorldCollider>) {
+        // A 2D body lives in the plane Z = 0 and only turns around Z.
+        let (position, rotation) = match params.plane {
+            Some(_) => (Vec3::new(position.x, position.y, 0.0), Quat::from_rotation_z(rotation.to_euler(EulerRot::YXZ).2)),
+            None => (position, rotation),
+        };
         let dynamic = params.kind == BodyKind::Dynamic;
         let inverse_mass = if dynamic { 1.0 / params.mass.max(0.001) } else { 0.0 };
         let turn_back = rotation.inverse();
@@ -434,7 +519,12 @@ impl PhysicsWorld {
             .into_iter()
             .map(|shape| SimCollider { offset: turn_back * (shape.position - position), rotation: turn_back * shape.rotation, shape })
             .collect();
-        let inverse_inertia = if dynamic && !params.lock_rotation { inverse_inertia(&colliders, params.mass.max(0.001)) } else { Mat3::ZERO };
+        let mut inertia = if dynamic && !params.lock_rotation { inverse_inertia(&colliders, params.mass.max(0.001)) } else { Mat3::ZERO };
+
+        // Turning around X or Y is impossible in 2D, so only the Z part is kept.
+        if params.plane.is_some() {
+            inertia = Mat3::from_diagonal(Vec3::new(0.0, 0.0, inertia.col(2)[2]));
+        }
 
         self.bodies.push(SimBody {
             object,
@@ -444,10 +534,11 @@ impl PhysicsWorld {
             velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
             inverse_mass,
-            inverse_inertia,
+            inverse_inertia: inertia,
             gravity_scale: params.gravity_scale,
             linear_damping: params.linear_damping.max(0.0),
             angular_damping: params.angular_damping.max(0.0),
+            plane: params.plane,
             colliders,
         });
     }
@@ -519,6 +610,7 @@ impl PhysicsWorld {
                     gravity_scale: 0.0,
                     linear_damping: 0.0,
                     angular_damping: 0.0,
+                    plane: None,
                     colliders: Vec::new(),
                 });
                 self.bodies.len() - 1
@@ -558,8 +650,9 @@ impl PhysicsWorld {
         self.bodies.iter().find(|body| body.object == *object)
     }
 
+    /// Where the body is. A 2D body is reported at its own Z.
     pub fn body_position(&self, object: &AssetUuid) -> Option<Vec3> {
-        self.body(object).map(|body| body.position)
+        self.body(object).map(reported)
     }
 
     pub fn rotation(&self, object: &AssetUuid) -> Option<Quat> {
@@ -610,12 +703,12 @@ impl PhysicsWorld {
 
     /// Where every body that can move is now (static bodies never move, so they are not listed).
     pub fn positions(&self) -> Vec<(AssetUuid, Vec3)> {
-        self.bodies.iter().filter(|body| body.kind != BodyKind::Static).map(|body| (body.object, body.position)).collect()
+        self.bodies.iter().filter(|body| body.kind != BodyKind::Static).map(|body| (body.object, reported(body))).collect()
     }
 
     /// Position and turn of every body that can move.
     pub fn poses(&self) -> Vec<(AssetUuid, Vec3, Quat)> {
-        self.bodies.iter().filter(|body| body.kind != BodyKind::Static).map(|body| (body.object, body.position, body.rotation)).collect()
+        self.bodies.iter().filter(|body| body.kind != BodyKind::Static).map(|body| (body.object, reported(body), body.rotation)).collect()
     }
 
     /// Every collider, where it is now.
@@ -654,6 +747,7 @@ impl PhysicsWorld {
             self.apply_springs(small);
             self.integrate(small);
             self.solve(small, &mut touching_now);
+            self.lock_planes();
         }
 
         let inside_now = self.trigger_overlaps();
@@ -722,6 +816,18 @@ impl PhysicsWorld {
         }
     }
 
+    /// Keeps 2D bodies in their plane: no moving along Z and no turning around X or Y.
+    fn lock_planes(&mut self) {
+        for body in &mut self.bodies {
+            if body.plane.is_some() {
+                body.velocity.z = 0.0;
+                body.position.z = 0.0;
+                body.angular_velocity.x = 0.0;
+                body.angular_velocity.y = 0.0;
+            }
+        }
+    }
+
     /// Springs pull (or push) their two anchor points toward `rest_length` apart.
     fn apply_springs(&mut self, small: f32) {
         for index in 0..self.joints.len() {
@@ -786,6 +892,7 @@ impl PhysicsWorld {
         let mut states: HashMap<(usize, usize, usize, usize, usize), ContactState> = HashMap::new();
 
         for _ in 0..self.settings.iterations.max(1) {
+            self.lock_planes();
             self.solve_joints(small);
 
             for i in 0..count {
@@ -1900,5 +2007,168 @@ mod tests {
         // The preset starts at (0, 1, -3), standing on the floor (its top is y = 0), and walked 2 forward.
         assert!(near(position.y, 1.0, 0.03) && near(position.z, -1.0, 0.1), "{position:?}");
         assert_eq!(world.poses().len(), 1, "the floor is static");
+    }
+
+    // ----- 2D -----
+
+    fn place_2d(scene: &mut crate::scene::SceneModel, object: &AssetUuid, position: crate::math::Vec3, rotation_z: f32) {
+        let component = query::find_object(&crate::mivc::Model::data(scene).objects, object).unwrap().components[0].id;
+
+        SceneController
+            .update_component(scene, object, component, |data| {
+                if let ComponentData::Transform(transform) = data {
+                    transform.position = position;
+                    transform.rotation = crate::math::Vec3::new(0.0, 0.0, rotation_z);
+                }
+            })
+            .unwrap();
+    }
+
+    fn scene_2d() -> (crate::scene::SceneModel, IdRegistryModel, AssetUuid) {
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let ground = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Floor2D, None).unwrap();
+
+        (scene, ids, ground)
+    }
+
+    fn z_angle(rotation: Quat) -> f32 {
+        rotation.to_euler(EulerRot::YXZ).2.to_degrees()
+    }
+
+    #[test]
+    fn a_2d_box_and_circle_land_on_a_2d_floor_and_rest_on_it() {
+        let (mut scene, mut ids, _ground) = scene_2d();
+        let square = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DBox, None).unwrap();
+        let ball = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DCircle, None).unwrap();
+
+        place_2d(&mut scene, &ball, crate::math::Vec3::new(3.0, 4.5, 0.0), 0.0);
+
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        run(&mut world, 3.0);
+
+        // The floor is 0.4 thick and centered at y = -2, so its top is at -1.8. A box rests half its height above it,
+        // a circle its radius above it (both 0.5).
+        for object in [square, ball] {
+            let position = world.body_position(&object).unwrap();
+
+            assert!(near(position.y, -1.3, 0.03), "{position:?}");
+            assert_eq!(position.z, 0.0);
+        }
+
+        assert!(z_angle(world.rotation(&square).unwrap()).abs() < 1.0, "a box that falls flat stays flat");
+        assert_eq!(world.poses().len(), 2, "the floor is static");
+    }
+
+    #[test]
+    fn the_z_of_a_2d_object_does_not_matter_for_what_it_hits_and_is_given_back() {
+        let (mut scene, mut ids, _ground) = scene_2d();
+        let ball = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DCircle, None).unwrap();
+
+        // The floor is at z = 0 and the ball at z = 5, as if it were drawn in front of it.
+        place_2d(&mut scene, &ball, crate::math::Vec3::new(0.0, 4.0, 5.0), 0.0);
+
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        run(&mut world, 3.0);
+
+        let position = world.body_position(&ball).unwrap();
+
+        assert!(near(position.y, -1.3, 0.03), "it should land on the floor: {position:?}");
+        assert_eq!(position.z, 5.0, "its own Z is given back");
+        assert_eq!(world.poses()[0].1.z, 5.0);
+    }
+
+    #[test]
+    fn a_tilted_2d_box_falls_over_and_lies_flat() {
+        let (mut scene, mut ids, _ground) = scene_2d();
+        let square = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DBox, None).unwrap();
+
+        place_2d(&mut scene, &square, crate::math::Vec3::new(0.0, 2.0, 0.0), 30.0);
+
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        run(&mut world, 4.0);
+
+        let flat = ((z_angle(world.rotation(&square).unwrap()) % 90.0) + 90.0) % 90.0;
+
+        assert!(flat < 2.0 || flat > 88.0, "still tilted by {flat}");
+        assert!(near(world.body_position(&square).unwrap().y, -1.3, 0.05), "{:?}", world.body_position(&square));
+    }
+
+    #[test]
+    fn a_2d_body_with_frozen_rotation_never_turns() {
+        use crate::components::Body2DData;
+
+        let (mut scene, mut ids, _ground) = scene_2d();
+        let square = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DBox, None).unwrap();
+        let body = query::find_object(&crate::mivc::Model::data(&scene).objects, &square).unwrap().components[3].id;
+
+        place_2d(&mut scene, &square, crate::math::Vec3::new(0.0, 2.0, 0.0), 30.0);
+        SceneController
+            .update_component(&mut scene, &square, body, |data| {
+                *data = ComponentData::Body2D(Body2DData { freeze_rotation: true, ..Default::default() });
+            })
+            .unwrap();
+
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+
+        run(&mut world, 3.0);
+
+        assert!((z_angle(world.rotation(&square).unwrap()) - 30.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_2d_hinge_makes_a_pendulum_in_the_plane() {
+        use crate::components::{Joint2DData, Joint2DKind};
+
+        let (mut scene, mut ids, _ground) = scene_2d();
+        let ball = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::Physics2DCircle, None).unwrap();
+
+        // The ball hangs 1 to the right of the point (0, 3) it is held at.
+        place_2d(&mut scene, &ball, crate::math::Vec3::new(1.0, 3.0, 2.0), 0.0);
+
+        let joint = Joint2DData {
+            kind: Joint2DKind::Hinge,
+            anchor: crate::math::Vec2::new(-1.0, 0.0),
+            connected_anchor: crate::math::Vec2::new(0.0, 3.0),
+            ..Default::default()
+        };
+
+        SceneController.add_component(&mut scene, &mut ids, &ball, ComponentData::Joint2D(joint)).unwrap();
+
+        let mut world = PhysicsWorld::from_scene(crate::mivc::Model::data(&scene), PhysicsSettings::default());
+        let mut lowest = f32::MAX;
+
+        for _ in 0..120 {
+            world.step(FRAME);
+
+            let position = world.body_position(&ball).unwrap();
+
+            lowest = lowest.min(position.y);
+            assert!(near((position - Vec3::new(0.0, 3.0, 2.0)).length(), 1.0, 0.05), "the arm stretched: {position:?}");
+            assert_eq!(position.z, 2.0);
+        }
+
+        assert!(lowest < 2.2, "it should swing down, lowest was {lowest}");
+    }
+
+    #[test]
+    fn a_planar_body_in_a_3d_world_never_leaves_its_plane() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let params = BodyParams { plane: Some(4.0), ..dynamic() };
+        let object = add(&mut world, params, Vec3::new(0.0, 5.0, 3.0), collider(ColliderShape::Sphere, Vec3::ZERO));
+
+        world.set_velocity(&object, Vec3::new(1.0, 0.0, 3.0));
+        world.set_angular_velocity(&object, Vec3::new(2.0, 2.0, 1.0));
+        run(&mut world, 1.0);
+
+        // The Z it was built with (3.0) is forgotten, it is reported at 4.0, and it only spins around Z.
+        assert_eq!(world.body_position(&object).unwrap().z, 4.0);
+        assert_eq!(world.velocity(&object).unwrap().z, 0.0);
+        assert_eq!(world.angular_velocity(&object).unwrap().x, 0.0);
+        assert_eq!(world.angular_velocity(&object).unwrap().y, 0.0);
+        assert!(world.body_position(&object).unwrap().x > 0.5);
     }
 }

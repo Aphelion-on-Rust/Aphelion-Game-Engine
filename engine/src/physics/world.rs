@@ -4,11 +4,15 @@
 //! A box is scaled per axis. A sphere uses the biggest scale. A capsule, cylinder or prism uses the bigger
 //! of X and Z for its radius and Y for its height.
 
-use crate::components::ColliderShape;
+use crate::components::{Collider2DShape, ColliderShape};
 use crate::identity::AssetUuid;
 use crate::scene::transform::world_matrix;
 use crate::scene::{query, ComponentData, SceneData};
-use glam::{Quat, Vec3};
+use glam::{EulerRot, Quat, Vec3};
+
+/// How deep (in Z) the box of a 2D collider is made. 2D shapes are 3D shapes that are very deep, so only their
+/// outline in the XY plane decides what they hit.
+pub const PLANE_DEPTH: f32 = 20.0;
 
 /// A collider with everything already worked out for the world.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +89,63 @@ pub fn extract_colliders(scene: &SceneData) -> Vec<WorldCollider> {
                 radius,
                 height,
                 sides: collider.sides.clamp(3, 32) as u32,
+                trigger: collider.trigger,
+                friction: collider.friction,
+                bounciness: collider.bounciness,
+            });
+        }
+    }
+
+    colliders
+}
+
+/// Every 2D collider of the active objects, as a shape in the XY plane (Z = 0, turned around Z only). A box is a deep
+/// box, a circle a ball and a capsule a capsule, all centered on the plane, so they behave like their 2D outlines.
+/// The Z position of the object is ignored.
+pub fn extract_colliders_2d(scene: &SceneData) -> Vec<WorldCollider> {
+    let mut colliders = Vec::new();
+
+    for object in &scene.objects {
+        if !query::is_active_in_hierarchy(&scene.objects, &object.uuid) {
+            continue;
+        }
+
+        let Some(world) = world_matrix(&scene.objects, &object.uuid) else {
+            continue;
+        };
+        let (scale, rotation, _) = world.to_scale_rotation_translation();
+        let scale = scale.abs();
+
+        if scale.x <= 1e-6 || scale.y <= 1e-6 {
+            continue;
+        }
+
+        // Only the turn around Z counts in 2D.
+        let turn = Quat::from_rotation_z(rotation.to_euler(EulerRot::YXZ).2);
+
+        for entry in &object.components {
+            let ComponentData::Collider2D(collider) = &entry.data else {
+                continue;
+            };
+
+            let middle = world.transform_point3(Vec3::new(collider.offset.x, collider.offset.y, 0.0));
+            let (shape, size, radius, height) = match collider.shape {
+                Collider2DShape::Box => {
+                    (ColliderShape::Box, Vec3::new(collider.size.x * scale.x, collider.size.y * scale.y, PLANE_DEPTH), 0.0, 0.0)
+                }
+                Collider2DShape::Circle => (ColliderShape::Sphere, Vec3::ZERO, collider.radius * scale.x.max(scale.y), 0.0),
+                Collider2DShape::Capsule => (ColliderShape::Capsule, Vec3::ZERO, collider.radius * scale.x, collider.height * scale.y),
+            };
+
+            colliders.push(WorldCollider {
+                object: object.uuid,
+                shape,
+                position: Vec3::new(middle.x, middle.y, 0.0),
+                rotation: turn,
+                size,
+                radius,
+                height,
+                sides: 6,
                 trigger: collider.trigger,
                 friction: collider.friction,
                 bounciness: collider.bounciness,
@@ -196,5 +257,51 @@ mod tests {
 
         assert_eq!(colliders.len(), 1);
         assert_eq!(colliders[0].object, kept);
+    }
+
+    // ----- 2D -----
+
+    #[test]
+    fn a_2d_box_circle_and_capsule_become_shapes_in_the_xy_plane_whatever_their_z() {
+        use crate::components::{Collider2DData, Collider2DShape};
+
+        let (mut scene, mut ids) = world();
+        let object = SceneController.create_object(&mut scene, &mut ids, "Thing", None).unwrap();
+
+        place(&mut scene, object, V3::new(1.0, 2.0, 7.0), V3::new(0.0, 0.0, 30.0), V3::new(2.0, 3.0, 1.0));
+
+        for (shape, offset) in [(Collider2DShape::Box, 0.0), (Collider2DShape::Circle, 0.5), (Collider2DShape::Capsule, 1.0)] {
+            let data = Collider2DData { shape, offset: crate::math::Vec2::new(offset, 0.0), ..Default::default() };
+
+            SceneController.add_component(&mut scene, &mut ids, &object, ComponentData::Collider2D(data)).unwrap();
+        }
+
+        let found = extract_colliders_2d(scene.data());
+
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|collider| collider.position.z == 0.0), "the Z of the object is ignored");
+        assert!(found.iter().all(|collider| (collider.rotation * Vec3::X - Vec3::new(30.0_f32.to_radians().cos(), 30.0_f32.to_radians().sin(), 0.0)).length() < 1e-4));
+
+        // Box: sides scaled per axis and very deep. Circle: the biggest of x and y. Capsule: radius by x, height by y.
+        assert_eq!(found[0].shape, ColliderShape::Box);
+        assert_eq!(found[0].size, Vec3::new(2.0, 3.0, PLANE_DEPTH));
+        assert_eq!(found[1].shape, ColliderShape::Sphere);
+        assert!((found[1].radius - 1.5).abs() < 1e-5);
+        assert_eq!(found[2].shape, ColliderShape::Capsule);
+        assert!((found[2].radius - 1.0).abs() < 1e-5 && (found[2].height - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn three_d_extraction_ignores_2d_colliders_and_the_other_way_round() {
+        use crate::components::Collider2DData;
+
+        let (mut scene, mut ids) = world();
+        let flat = SceneController.create_object(&mut scene, &mut ids, "Flat", None).unwrap();
+        let solid = SceneController.create_from_preset(&mut scene, &mut ids, ObjectPreset::PhysicsCube, None).unwrap();
+
+        SceneController.add_component(&mut scene, &mut ids, &flat, ComponentData::Collider2D(Collider2DData::default())).unwrap();
+
+        assert_eq!(extract_colliders(scene.data()).iter().map(|collider| collider.object).collect::<Vec<_>>(), vec![solid]);
+        assert_eq!(extract_colliders_2d(scene.data()).iter().map(|collider| collider.object).collect::<Vec<_>>(), vec![flat]);
     }
 }

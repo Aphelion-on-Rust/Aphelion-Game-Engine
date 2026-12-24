@@ -1,4 +1,5 @@
-use crate::components::{Body3DData, CharacterBodyData, Collider3DData, Joint3DData, LightData, MeshDrawData, SpriteDrawData, ViewCameraData};
+use crate::components::{
+    Body2DData, Body3DData, CharacterBodyData, Collider2DData, Collider3DData, Joint2DData, Joint3DData, LightData, MeshDrawData, SpriteDrawData, ViewCameraData};
 use crate::identity::{AssetUuid, ComponentId};
 use crate::inspect::FieldEntry;
 use crate::math::{Vec2, Vec3};
@@ -83,13 +84,16 @@ pub enum ComponentData {
     Body3D(Body3DData),
     Joint3D(Joint3DData),
     CharacterBody(CharacterBodyData),
+    Collider2D(Collider2DData),
+    Body2D(Body2DData),
+    Joint2D(Joint2DData),
 }
 
 impl ComponentData {
     /// The components a user can add from the Inspector. A Transform is always there already,
     /// and a script needs a script asset.
     pub const ADDABLE: &'static [&'static str] =
-        &["ViewCamera", "LightSource", "MeshDraw", "SpriteDraw", "Collider3D", "Body3D", "Joint3D", "CharacterBody"];
+        &["ViewCamera", "LightSource", "MeshDraw", "SpriteDraw", "Collider3D", "Body3D", "Joint3D", "CharacterBody", "Collider2D", "Body2D", "Joint2D"];
 
     /// A new component of the named kind with its default values.
     pub fn new_of_kind(kind: &str) -> Option<ComponentData> {
@@ -102,6 +106,9 @@ impl ComponentData {
             "Body3D" => Some(ComponentData::Body3D(Body3DData::default())),
             "Joint3D" => Some(ComponentData::Joint3D(Joint3DData::default())),
             "CharacterBody" => Some(ComponentData::CharacterBody(CharacterBodyData::default())),
+            "Collider2D" => Some(ComponentData::Collider2D(Collider2DData::default())),
+            "Body2D" => Some(ComponentData::Body2D(Body2DData::default())),
+            "Joint2D" => Some(ComponentData::Joint2D(Joint2DData::default())),
             _ => None,
         }
     }
@@ -120,6 +127,9 @@ impl ComponentData {
             ComponentData::Body3D(_) => "Body3D",
             ComponentData::Joint3D(_) => "Joint3D",
             ComponentData::CharacterBody(_) => "CharacterBody",
+            ComponentData::Collider2D(_) => "Collider2D",
+            ComponentData::Body2D(_) => "Body2D",
+            ComponentData::Joint2D(_) => "Joint2D",
         }
     }
 
@@ -136,6 +146,9 @@ impl ComponentData {
             ComponentData::Body3D(data) => *data = Body3DData::default(),
             ComponentData::Joint3D(data) => *data = Joint3DData::default(),
             ComponentData::CharacterBody(data) => *data = CharacterBodyData::default(),
+            ComponentData::Collider2D(data) => *data = Collider2DData::default(),
+            ComponentData::Body2D(data) => *data = Body2DData::default(),
+            ComponentData::Joint2D(data) => *data = Joint2DData::default(),
             ComponentData::Script(_) => {}
         }
     }

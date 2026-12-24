@@ -40,6 +40,7 @@ with the scripting host.
 2. Press Play. The cube and the sphere fall onto the floor.
 3. Press Stop. They are back up in the air where you put them.
 4. Add a **Character** too, press Play and walk it around with WASD, jump with Space.
+5. For 2D: **+ Create > Floor 2D**, **Physics 2D Box** and **Physics 2D Circle**, then Play.
 
 ## Files
 

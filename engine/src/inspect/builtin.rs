@@ -8,7 +8,7 @@
 use super::interface::{FieldAttribute, FieldDescriptor, FieldKind, FieldValue};
 use crate::identity::AssetUuid;
 use crate::components::{
-    Body3DData, BodyKind, CharacterBodyData, Collider3DData, ColliderShape, Joint3DData, JointKind, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
+    Body2DData, Body3DData, BodyKind, CharacterBodyData, Collider2DData, Collider2DShape, Collider3DData, Joint2DData, Joint2DKind, ColliderShape, Joint3DData, JointKind, LightData, LightKind, MeshDrawData, PrimitiveMesh, Projection,
     SpriteDrawData, ViewCameraData,
 };
 use crate::math::{Rgba, Vec2, Vec3};
@@ -413,6 +413,93 @@ fn collider_fields() -> &'static [Field<Collider3DData>] {
     })
 }
 
+fn collider2d_fields() -> &'static [Field<Collider2DData>] {
+    static FIELDS: OnceLock<Vec<Field<Collider2DData>>> = OnceLock::new();
+
+    FIELDS.get_or_init(|| {
+        vec![
+            choice(
+                "shape",
+                Collider2DShape::NAMES,
+                vec![],
+                |c: &Collider2DData| c.shape.name(),
+                |c, name| Collider2DShape::from_name(name).map(|shape| c.shape = shape).is_some(),
+            ),
+            vec2("offset", vec![tooltip("Where the shape is, in the object's own space")], |c: &Collider2DData| c.offset, |c, v| c.offset = v),
+            vec2("size", vec![min(0.001), show_if("shape", "Box")], |c: &Collider2DData| c.size, |c, v| c.size = v),
+            float("radius", vec![min(0.001), hide_if("shape", "Box")], |c: &Collider2DData| c.radius, |c, v| c.radius = v),
+            float("height", vec![min(0.001), show_if("shape", "Capsule")], |c: &Collider2DData| c.height, |c, v| c.height = v),
+            boolean("trigger", vec![tooltip("Things pass through a trigger and it only sends events")], |c: &Collider2DData| c.trigger, |c, v| c.trigger = v),
+            float("friction", vec![range(0.0, 1.0)], |c: &Collider2DData| c.friction, |c, v| c.friction = v),
+            float("bounciness", vec![range(0.0, 1.0)], |c: &Collider2DData| c.bounciness, |c, v| c.bounciness = v),
+        ]
+    })
+}
+
+fn body2d_fields() -> &'static [Field<Body2DData>] {
+    static FIELDS: OnceLock<Vec<Field<Body2DData>>> = OnceLock::new();
+
+    FIELDS.get_or_init(|| {
+        vec![
+            choice(
+                "kind",
+                BodyKind::NAMES,
+                vec![],
+                |b: &Body2DData| b.kind.name(),
+                |b, name| BodyKind::from_name(name).map(|kind| b.kind = kind).is_some(),
+            ),
+            float("mass", vec![min(0.001), show_if("kind", "Dynamic")], |b: &Body2DData| b.mass, |b, v| b.mass = v),
+            float("gravity_scale", vec![show_if("kind", "Dynamic")], |b: &Body2DData| b.gravity_scale, |b, v| b.gravity_scale = v),
+            float("linear_damping", vec![min(0.0), show_if("kind", "Dynamic")], |b: &Body2DData| b.linear_damping, |b, v| b.linear_damping = v),
+            float("angular_damping", vec![min(0.0), show_if("kind", "Dynamic")], |b: &Body2DData| b.angular_damping, |b, v| b.angular_damping = v),
+            boolean("freeze_rotation", vec![show_if("kind", "Dynamic")], |b: &Body2DData| b.freeze_rotation, |b, v| b.freeze_rotation = v),
+        ]
+    })
+}
+
+fn joint2d_fields() -> &'static [Field<Joint2DData>] {
+    static FIELDS: OnceLock<Vec<Field<Joint2DData>>> = OnceLock::new();
+
+    FIELDS.get_or_init(|| {
+        let limited = || vec![hide_if("kind", "Fixed"), hide_if("kind", "Spring")];
+        let with = |mut base: Vec<FieldAttribute>, mut more: Vec<FieldAttribute>| {
+            base.append(&mut more);
+            base
+        };
+
+        vec![
+            choice(
+                "kind",
+                Joint2DKind::NAMES,
+                vec![],
+                |j: &Joint2DData| j.kind.name(),
+                |j, name| Joint2DKind::from_name(name).map(|kind| j.kind = kind).is_some(),
+            ),
+            object_ref(
+                "connected",
+                vec![tooltip("The other object. Empty holds on to a fixed point in the world")],
+                |j: &Joint2DData| j.connected,
+                |j, v| j.connected = v,
+            ),
+            vec2("anchor", vec![tooltip("Where the joint is on this object")], |j: &Joint2DData| j.anchor, |j, v| j.anchor = v),
+            vec2(
+                "connected_anchor",
+                vec![tooltip("Where it is on the connected object, or the point in the world if there is none")],
+                |j: &Joint2DData| j.connected_anchor,
+                |j, v| j.connected_anchor = v,
+            ),
+            vec2("axis", vec![show_if("kind", "Slider"), tooltip("The direction the slider moves in")], |j: &Joint2DData| j.axis, |j, v| j.axis = v),
+            boolean("use_limits", limited(), |j: &Joint2DData| j.use_limits, |j, v| j.use_limits = v),
+            float("lower_limit", with(limited(), vec![tooltip("Degrees for a hinge, meters for a slider")]), |j: &Joint2DData| j.lower_limit, |j, v| j.lower_limit = v),
+            float("upper_limit", with(limited(), vec![tooltip("Degrees for a hinge, meters for a slider")]), |j: &Joint2DData| j.upper_limit, |j, v| j.upper_limit = v),
+            float("stiffness", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint2DData| j.stiffness, |j, v| j.stiffness = v),
+            float("damping", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint2DData| j.damping, |j, v| j.damping = v),
+            float("rest_length", vec![min(0.0), show_if("kind", "Spring")], |j: &Joint2DData| j.rest_length, |j, v| j.rest_length = v),
+            boolean("collide_connected", vec![tooltip("Let the two objects collide with each other")], |j: &Joint2DData| j.collide_connected, |j, v| j.collide_connected = v),
+        ]
+    })
+}
+
 fn character_fields() -> &'static [Field<CharacterBodyData>] {
     static FIELDS: OnceLock<Vec<Field<CharacterBodyData>>> = OnceLock::new();
 
@@ -541,6 +628,9 @@ pub fn builtin_schema(data: &ComponentData) -> Option<Vec<FieldDescriptor>> {
         ComponentData::Body3D(_) => describe_all(body_fields()),
         ComponentData::Joint3D(_) => describe_all(joint_fields()),
         ComponentData::CharacterBody(_) => describe_all(character_fields()),
+        ComponentData::Collider2D(_) => describe_all(collider2d_fields()),
+        ComponentData::Body2D(_) => describe_all(body2d_fields()),
+        ComponentData::Joint2D(_) => describe_all(joint2d_fields()),
         ComponentData::Script(_) => return None,
     })
 }
@@ -558,6 +648,9 @@ pub fn builtin_get(data: &ComponentData, name: &str) -> Option<FieldValue> {
         ComponentData::Body3D(d) => get_from(body_fields(), d, name),
         ComponentData::Joint3D(d) => get_from(joint_fields(), d, name),
         ComponentData::CharacterBody(d) => get_from(character_fields(), d, name),
+        ComponentData::Collider2D(d) => get_from(collider2d_fields(), d, name),
+        ComponentData::Body2D(d) => get_from(body2d_fields(), d, name),
+        ComponentData::Joint2D(d) => get_from(joint2d_fields(), d, name),
         ComponentData::Script(_) => None,
     }
 }
@@ -575,6 +668,9 @@ pub fn builtin_set(data: &mut ComponentData, name: &str, value: FieldValue) -> R
         ComponentData::Body3D(d) => set_in(body_fields(), d, name, value),
         ComponentData::Joint3D(d) => set_in(joint_fields(), d, name, value),
         ComponentData::CharacterBody(d) => set_in(character_fields(), d, name, value),
+        ComponentData::Collider2D(d) => set_in(collider2d_fields(), d, name, value),
+        ComponentData::Body2D(d) => set_in(body2d_fields(), d, name, value),
+        ComponentData::Joint2D(d) => set_in(joint2d_fields(), d, name, value),
         ComponentData::Script(_) => Err("a script's fields come from its schema".to_string()),
     }
 }
@@ -596,6 +692,9 @@ mod tests {
             ComponentData::Body3D(Body3DData::default()),
             ComponentData::Joint3D(Joint3DData::default()),
             ComponentData::CharacterBody(CharacterBodyData::default()),
+            ComponentData::Collider2D(Collider2DData::default()),
+            ComponentData::Body2D(Body2DData::default()),
+            ComponentData::Joint2D(Joint2DData::default()),
         ]
     }
 
