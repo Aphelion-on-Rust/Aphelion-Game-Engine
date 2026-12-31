@@ -1,6 +1,7 @@
 use crate::hierarchy::{HierarchyController, HierarchyUiModel};
 use crate::history::HistoryModel;
 use crate::keybinds::KeybindModel;
+use crate::console::ConsoleModel;
 use crate::play::PlayModel;
 use crate::prefab_library::PrefabLibraryModel;
 use crate::scene_view::SceneCameraModel;
@@ -49,6 +50,8 @@ pub struct EditorModels {
     pub assets: AssetLibraryModel,
     /// Play mode: stopped, playing or paused.
     pub play: PlayModel,
+    /// What scripts wrote to the log.
+    pub console: ConsoleModel,
     /// Aphelion's Control: prefab histories (empty if the project has none).
     pub control: ControlModel,
     /// The fields of every script, for the Inspector.
@@ -191,6 +194,7 @@ impl EditorModels {
             scene_camera: SceneCameraModel::default(),
             assets: AssetLibraryModel::default(),
             play: PlayModel::default(),
+            console: ConsoleModel::default(),
             control: ControlModel::default(),
             schemas,
             number_field: NumberFieldModel::default(),
@@ -217,6 +221,7 @@ impl EditorModels {
             scene_camera: SceneCameraModel::default(),
             assets: opened.assets,
             play: PlayModel::default(),
+            console: ConsoleModel::default(),
             control: opened.control,
             schemas: opened.schemas,
             number_field: NumberFieldModel::default(),

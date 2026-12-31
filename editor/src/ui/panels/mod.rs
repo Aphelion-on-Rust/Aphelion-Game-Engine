@@ -1,5 +1,6 @@
 //! The content of each panel. Every panel is a view: `&EditorModels` in, commands out.
 
+pub mod console;
 pub mod control;
 pub mod hierarchy;
 pub mod history;
@@ -72,6 +73,7 @@ pub fn show_panel(
         PanelKind::Project => project::show(ui, models, commands),
         PanelKind::Scene => viewport::show(ui, &mut views.scene_view, viewport::ViewKind::Scene, models, commands),
         PanelKind::Game => viewport::show(ui, &mut views.game_view, viewport::ViewKind::Game, models, commands),
+        PanelKind::Console => console::show(ui, models, commands),
         PanelKind::Control => control::show(ui, &mut views.control, models, commands),
         PanelKind::History => history::show(ui, &mut views.history, models, commands),
         other => placeholder::show(ui, other),

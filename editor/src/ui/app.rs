@@ -7,14 +7,14 @@ use crate::keybinds::query::triggered_actions;
 use crate::number_field::query::cursor_icon;
 use crate::number_field::{wrapped_x, CursorIcon, DragPhase, NumberFieldController};
 use crate::play::query::in_play_mode;
-use crate::play::{PlayController, PlayInput, PlayRequest};
+use crate::console::ConsoleController;
+use crate::play::{PlayController, PlayInput, PlayRequest, PlayRuntime};
 use crate::project_io;
 use crate::theme::query::active_theme;
 use crate::theme::ThemeData;
 use eframe::egui;
 use flux_engine::input::InputController;
 use flux_engine::mivc::{Model, Store};
-use flux_engine::physics::PhysicsWorld;
 use flux_engine::scene::SceneData;
 use flux_engine::storage::SettingsStore;
 use std::path::PathBuf;
@@ -37,8 +37,8 @@ pub struct EditorApp {
     close_prompt: bool,
     /// The question was answered, the window may close now.
     allow_close: bool,
-    /// The physics world while playing. It is not saved data, so it lives here and not in a model.
-    play_world: Option<PhysicsWorld>,
+    /// The physics world and the scripts while playing. They are not saved data, so they live here and not in a model.
+    play_runtime: Option<PlayRuntime>,
 }
 
 impl EditorApp {
@@ -86,7 +86,7 @@ impl EditorApp {
             last_title: String::new(),
             close_prompt: false,
             allow_close: false,
-            play_world: None,
+            play_runtime: None,
         }
     }
 
@@ -295,12 +295,18 @@ impl eframe::App for EditorApp {
         for request in std::mem::take(&mut self.state.pending_play) {
             match request {
                 PlayRequest::Start if !in_play_mode(self.models.play.data()) => {
-                    self.play_world = Some(PlayController.start(&mut self.models.play, &self.models.scene));
+                    let mut runtime = PlayController.start(&mut self.models.play, &self.models.scene);
+
+                    ConsoleController.append(&mut self.models.console, runtime.take_logs(), self.models.scene.data());
+                    self.play_runtime = Some(runtime);
                     self.state.status = "Playing. Changes you make are lost when you stop.".to_string();
                 }
                 PlayRequest::Stop if in_play_mode(self.models.play.data()) => {
-                    PlayController.stop(&mut self.models.play, &mut self.models.scene);
-                    self.play_world = None;
+                    if let Some(mut runtime) = self.play_runtime.take() {
+                        PlayController.finish(&mut self.models.play, &mut self.models.scene, &mut runtime);
+                        ConsoleController.append(&mut self.models.console, runtime.take_logs(), self.models.scene.data());
+                    }
+
                     self.state.status = "Stopped. The scene is back as it was.".to_string();
                 }
                 PlayRequest::TogglePause => PlayController.toggle_pause(&mut self.models.play),
@@ -308,7 +314,7 @@ impl eframe::App for EditorApp {
             }
         }
 
-        if let Some(world) = &mut self.play_world {
+        if let Some(runtime) = &mut self.play_runtime {
             let dt = ctx.input(|state| state.stable_dt);
 
             // W A S D or the arrow keys walk, Space jumps. Not while typing in a text box.
@@ -330,7 +336,10 @@ impl eframe::App for EditorApp {
                 })
             };
 
-            PlayController.advance(&mut self.models.play, &mut self.models.scene, world, dt, input);
+            // Scripts see the same keys and mouse as the editor does.
+            runtime.keys = self.models.input.data().clone();
+            PlayController.advance(&mut self.models.play, &mut self.models.scene, runtime, dt, input);
+            ConsoleController.append(&mut self.models.console, runtime.take_logs(), self.models.scene.data());
             // Keep drawing while the game runs, even when nothing else happens.
             ctx.request_repaint();
         }

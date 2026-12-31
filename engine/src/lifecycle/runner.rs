@@ -1,19 +1,18 @@
-use super::controller::LifecycleController;
 use super::interface::{Dispatch, LifecycleEvent};
-use super::model::{LifecycleModel, MouseTrackerModel};
-use super::mouse_controller::MouseEventController;
 use crate::game_loop::{FrameContext, LoopCallbacks};
 use crate::identity::AssetUuid;
-use crate::mivc::Model;
+use crate::input::InputData;
 use crate::scene::SceneModel;
+use crate::script_api::{GameWorld, LogLine, ScriptApi, ScriptSession, ScriptTime};
 
-/// Carries out a Dispatch: calls the real script method.
-/// The C# host (step 9) implements this. Tests use a recorder.
+/// Carries out a Dispatch: calls the real script method. `api` is what the script can do (see `script_api`).
+/// The C# host (step 9b) implements this for C# classes, `NativeHost` for Rust functions. Tests use a recorder.
 pub trait ScriptHost {
-    fn invoke(&mut self, dispatch: &Dispatch);
+    fn invoke(&mut self, dispatch: &Dispatch, api: &mut dyn ScriptApi);
 }
 
 /// Plugs scripts into the game loop. Give it to `GameLoop::tick` as the callbacks.
+/// It owns the scene the scripts work on (and no physics). The editor's Play mode uses a `ScriptSession` directly.
 ///
 /// Per frame it does:
 ///   fixed_update: sync, FixedUpdate
@@ -21,21 +20,14 @@ pub trait ScriptHost {
 ///   render:       OnPreRender
 pub struct ScriptRunner<H: ScriptHost> {
     scene: SceneModel,
-    lifecycle: LifecycleModel,
-    mouse: MouseTrackerModel,
-    host: H,
-    hovered: Option<AssetUuid>,
+    session: ScriptSession<H>,
+    logs: Vec<LogLine>,
+    time: ScriptTime,
 }
 
 impl<H: ScriptHost> ScriptRunner<H> {
     pub fn new(scene: SceneModel, host: H) -> Self {
-        Self {
-            scene,
-            lifecycle: LifecycleModel::default(),
-            mouse: MouseTrackerModel::default(),
-            host,
-            hovered: None,
-        }
+        Self { scene, session: ScriptSession::new(host), logs: Vec::new(), time: ScriptTime::default() }
     }
 
     pub fn scene(&self) -> &SceneModel {
@@ -48,68 +40,69 @@ impl<H: ScriptHost> ScriptRunner<H> {
     }
 
     pub fn host(&self) -> &H {
-        &self.host
+        self.session.host()
+    }
+
+    /// What the scripts wrote to the log since it was last taken.
+    pub fn take_logs(&mut self) -> Vec<LogLine> {
+        std::mem::take(&mut self.logs)
     }
 
     /// The object under the cursor. Picking sets this every frame (physics step).
     pub fn set_hovered(&mut self, object: Option<AssetUuid>) {
-        self.hovered = object;
+        self.session.set_hovered(object);
     }
 
     /// Queue an event for one object (collisions, triggers, animation events ...).
     pub fn queue_event(&mut self, object: AssetUuid, event: LifecycleEvent) {
-        LifecycleController.queue_object_event(&mut self.lifecycle, object, event);
+        self.session.queue_event(object, event);
+    }
+
+    /// Works with the game world as it is (no physics) and gives it to `work`.
+    fn with_world(&mut self, input: &InputData, time: ScriptTime, work: impl FnOnce(&mut ScriptSession<H>, &mut GameWorld)) {
+        let mut world = GameWorld { scene: &mut self.scene, physics: None, input, time, logs: &mut self.logs };
+
+        work(&mut self.session, &mut world);
     }
 
     /// Send an event to every running script (focus, pause, ...).
     pub fn broadcast(&mut self, event: LifecycleEvent) {
-        let list = LifecycleController.broadcast(&self.lifecycle, &event);
-        self.run(list);
+        let time = self.time;
+
+        self.with_world(&InputData::default(), time, |session, world| session.broadcast(event, world));
     }
 
     /// Call when the game closes.
     pub fn shutdown(&mut self) {
-        let list = LifecycleController.shutdown(&mut self.lifecycle);
-        self.run(list);
+        let time = self.time;
+
+        self.with_world(&InputData::default(), time, |session, world| session.shutdown(world));
     }
 
-    fn run(&mut self, list: Vec<Dispatch>) {
-        for item in &list {
-            self.host.invoke(item);
+    fn script_time(context: &FrameContext) -> ScriptTime {
+        ScriptTime {
+            delta: context.delta() as f32,
+            fixed_delta: context.fixed_delta() as f32,
+            elapsed: context.time.data().elapsed_seconds as f32,
+            frame: context.time.data().frame_count,
         }
-    }
-
-    fn sync_scripts(&mut self) {
-        let list = LifecycleController.sync(&mut self.lifecycle, &self.scene);
-        self.run(list);
-    }
-
-    fn send_to_running(&mut self, event: LifecycleEvent) {
-        let list = LifecycleController.dispatch_to_running(&self.lifecycle, &event);
-        self.run(list);
     }
 }
 
 impl<H: ScriptHost> LoopCallbacks for ScriptRunner<H> {
-    fn fixed_update(&mut self, _context: &FrameContext) {
-        self.sync_scripts();
-        self.send_to_running(LifecycleEvent::FixedUpdate);
+    fn fixed_update(&mut self, context: &FrameContext) {
+        self.time = Self::script_time(context);
+        self.with_world(context.input.data(), self.time, |session, world| session.fixed_update(world));
     }
 
     fn update(&mut self, context: &FrameContext) {
-        self.sync_scripts();
-
-        MouseEventController.update(&mut self.mouse, &mut self.lifecycle, context.input.data(), self.hovered);
-        let mouse_events = LifecycleController.flush_object_events(&mut self.lifecycle);
-        self.run(mouse_events);
-
-        self.send_to_running(LifecycleEvent::Update);
-        self.send_to_running(LifecycleEvent::OnIK { layer: 0 });
-        self.send_to_running(LifecycleEvent::LateUpdate);
+        self.time = Self::script_time(context);
+        self.with_world(context.input.data(), self.time, |session, world| session.update(world));
     }
 
-    fn render(&mut self, _context: &FrameContext) {
-        self.send_to_running(LifecycleEvent::OnPreRender);
+    fn render(&mut self, context: &FrameContext) {
+        self.time = Self::script_time(context);
+        self.with_world(context.input.data(), self.time, |session, world| session.render(world));
     }
 }
 
@@ -129,7 +122,7 @@ mod tests {
     }
 
     impl ScriptHost for Recorder {
-        fn invoke(&mut self, dispatch: &Dispatch) {
+        fn invoke(&mut self, dispatch: &Dispatch, _api: &mut dyn ScriptApi) {
             self.calls.push(dispatch.event.name());
         }
     }
@@ -171,7 +164,7 @@ mod tests {
         }
 
         fn calls(&mut self) -> Vec<&'static str> {
-            std::mem::take(&mut self.runner.host.calls)
+            std::mem::take(&mut self.runner.session.host_mut().calls)
         }
     }
 

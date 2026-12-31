@@ -22,6 +22,52 @@ or run yet. The tests are written, not run. The first `cargo check` and `cargo t
 
 ---
 
+## v0.1.10-alpha (2026-11-21)
+
+Step 9a: the Rust side of scripting. What scripts can do, how they are run (including collision and trigger events), a Rust script host, and the Console.
+
+### Ticket index
+
+- [PR] Step 9a: Script API, session and Console
+- [REFACTOR] The script host gets the API, and the runner uses the session
+
+### Tickets
+
+#### [PR] Step 9a: Script API, session and Console
+- **Labels:** `feature`, `engine`, `editor`
+- **Date:** 2026-11-21
+- **Description:** Everything scripts need on the Rust side, so the C# host (9b) only has to call C# methods and hand over the API.
+
+**Changes**
+- **engine:** `ScriptApi`: log, find / move / switch off / destroy objects, transform (local and world), time, keyboard and mouse, physics (velocity, impulse, raycast, walking a character, grounded) and the fields of a script. Everything that changes something says whether it worked.
+- **engine:** `GameWorld`, the real API over the scene, the physics world, the input and the log. A script that moves an object also moves its physics body.
+- **engine:** `ScriptSession` runs the lifecycle for any host (sync, FixedUpdate, mouse events, Update, OnIK, LateUpdate, OnPreRender, broadcast, shutdown) and `deliver_physics` sends OnCollisionEnter / Exit / Stay and OnTriggerEnter / Exit / Stay to the scripts of both objects, with the other object.
+- **engine:** `NativeHost`: scripts written as Rust functions, registered per script asset.
+- **engine:** the physics world gets `teleport` (move a body, 2D bodies and characters too) and `step_report` (the events plus everything touching or inside a trigger).
+- **editor:** Play mode runs the scripts: FixedUpdate before each physics step, collision events after it, Update, LateUpdate and OnPreRender once per frame, and OnApplicationQuit / OnDisable / OnDestroy when you stop. Scripts see the same keys and mouse as the editor.
+- **editor:** the **Console** panel (it was a placeholder) shows the log with colors, counts and a Clear button, and keeps the last 1000 lines. If the scene has scripts but no host, Play adds a warning.
+
+**Tests**
+- **engine:** lifecycle order and logging, moving an object, reading keys and time, finding and switching off other objects, reading and changing script fields, collisions reaching both objects with the other one, a script move reaching the physics body, physics calls without physics and scripts without a handler, a step report, teleporting bodies and characters.
+- **editor:** scripts run in Play mode and get their end events on Stop, a script move is undone by Stop, the Console adds lines with the name of the object, drops the oldest, and clears.
+
+**Docs**
+- `docs/SCRIPTING.md` (new), `docs/LIFECYCLE.md`, `docs/PLAY_MODE.md`, `docs/EDITOR_UI.md`.
+
+**Known issues**
+- There is no C# yet: nothing runs the scripts of a project until 9b. Scripts written in Rust can be registered in code only.
+- OnMouse events need an object under the cursor, and nothing sets that in Play mode yet.
+- Scripts can't create objects or place prefabs yet.
+- Script fields can be read and changed, but the C# attributes ([Range] ...) come with the C# host.
+- The Console shows the object's name from when the line was added, and does not jump to the object when clicked.
+
+#### [REFACTOR] The script host gets the API, and the runner uses the session
+- **Labels:** `refactor`, `engine`
+- **Done in:** Step 9a (Script API, session and Console)
+- **Description:** `ScriptHost::invoke` now also gets `&mut dyn ScriptApi`, so a host can do things in the game. The frame-by-frame logic that lived inside `ScriptRunner` moved into `ScriptSession`, which owns no scene and gets a `GameWorld` per call. `ScriptRunner` keeps its public methods and uses a session, and the editor uses a session directly.
+
+---
+
 ## v0.1.9-alpha (2026-11-21)
 
 Step 8g: 2D physics. Colliders, bodies and joints for 2D objects, which live in the XY plane.

@@ -31,8 +31,9 @@ Heavy steps are done one at a time. Easy steps are grouped. After each step you 
 - [x] 8e Joints: fixed, ball, hinge, slider, spring
 - [x] 8f Character controller: walk, slide, climb steps, slopes, jump
 - [x] 8g 2D physics: Collider2D, Body2D, Joint2D in the XY plane
+- [x] 9a Script API, session and Console (the Rust side of scripting)
 
-About 24 steps and 445 files so far (delivery v0.1.9-alpha).
+About 25 steps and 460 files so far (delivery v0.1.10-alpha).
 
 ## To do (estimates)
 
@@ -43,7 +44,7 @@ File counts include tests and docs. Treat every number as +/- 40%.
 | ---- | -------------------------------------------------------------------- | ---------- | --------- |
 | 7e   | GPU backend that draws the same draw list | 1 | 15 |
 | 8    | Physics rest: wheels, mesh and terrain colliders (after meshes and terrain exist) | 1 | 10 |
-| 9    | C# scripting host: load assemblies, bind the engine API, serialized fields | 3     | 45        |
+| 9    | C# scripting host: load .NET, C# API library, script assets, serialized fields (9b, 9c) | 2 | 30 |
 | 10   | Asset pipeline: FBX / humanoid, atlas (convert, trim), audio, importers | 3       | 50        |
 | 11   | Animation: timeline, visual-graph animator, bone rigs, IK            | 4          | 60        |
 | 12   | HGP: shaders, shader graph, LoD, ray tracing (C++), baked light, probes | 5       | 90        |
@@ -52,9 +53,9 @@ File counts include tests and docs. Treat every number as +/- 40%.
 | 15   | Camera system (Cinemachine-like), mesh editing tool (ProBuilder-like) | 2         | 35        |
 | 16   | Input system UI, extensions, Windows build template                  | 3          | 45        |
 | 17   | Documentation pass                                                   | 2          | 25        |
-|      | **Total**                                                            | **about 26** | **about 365** |
+|      | **Total**                                                            | **about 25** | **about 350** |
 
-So roughly 26 more steps and 345 to 405 more files, about 790 files in the end.
+So roughly 25 more steps and 330 to 390 more files, about 790 files in the end.
 
 ## Where it can grow
 

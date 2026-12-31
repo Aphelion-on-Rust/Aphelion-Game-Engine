@@ -2,6 +2,7 @@
 //! This is the only place where the UI layer changes models, always through a controller.
 
 use super::field::{with_number, NumberTarget};
+use crate::console::ConsoleController;
 use crate::play::query::in_play_mode;
 use crate::play::PlayRequest;
 use super::models::EditorModels;
@@ -45,6 +46,8 @@ pub enum UiCommand {
     SceneViewReset,
     /// A click in the Scene view. `ndc_x` and `ndc_y` go from -1 to 1, y up. `aspect` is width / height.
     PickAt { ndc_x: f32, ndc_y: f32, aspect: f32, additive: bool },
+    // the Console
+    ConsoleClear,
     // play mode (the app holds the physics world, see ControllerState::pending_play)
     /// Play, or Stop if already playing (Ctrl+P).
     PlayToggle,
@@ -338,6 +341,8 @@ fn apply(command: UiCommand, models: &mut EditorModels, state: &mut ControllerSt
             ThemeController.set_active(&mut models.theme, &name)?;
             state.settings_dirty = true;
         }
+
+        UiCommand::ConsoleClear => ConsoleController.clear(&mut models.console),
 
         // ----- play mode -----
         UiCommand::PlayToggle => {
@@ -1174,5 +1179,17 @@ mod tests {
         crate::play::PlayController.stop(&mut models.play, &mut models.scene);
         apply_all(vec![UiCommand::CreateObject { parent: None }], &mut models, &mut state);
         assert_eq!(models.scene.data().objects.len(), objects + 1);
+    }
+
+    #[test]
+    fn the_console_can_be_cleared() {
+        let mut models = EditorModels::new_demo();
+        let mut state = ControllerState::default();
+
+        ConsoleController.say(&mut models.console, flux_engine::script_api::LogLevel::Info, "hello");
+        assert_eq!(models.console.data().lines.len(), 1);
+
+        apply_all(vec![UiCommand::ConsoleClear], &mut models, &mut state);
+        assert!(models.console.data().lines.is_empty());
     }
 }

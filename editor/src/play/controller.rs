@@ -1,10 +1,12 @@
 use super::interface::{PlayInput, PlayState, FIXED_STEP, JUMP_SPEED, MAX_STEPS_PER_FRAME, WALK_SPEED};
 use super::model::PlayModel;
+use super::runtime::PlayRuntime;
 use flux_engine::math::Vec3 as SceneVec3;
 use flux_engine::mivc::{Controller, Model};
-use flux_engine::physics::{PhysicsEvent, PhysicsEventKind, PhysicsSettings, PhysicsWorld};
+use flux_engine::physics::{PhysicsEvent, PhysicsEventKind, PhysicsWorld};
 use flux_engine::scene::transform::world_matrix;
 use flux_engine::scene::{query, ComponentData, SceneController, SceneData, SceneModel};
+use flux_engine::script_api::ScriptTime;
 use flux_grp::glam::{EulerRot, Mat4, Quat, Vec3};
 
 pub struct PlayController;
@@ -12,8 +14,8 @@ pub struct PlayController;
 impl Controller for PlayController {}
 
 impl PlayController {
-    /// Saves a copy of the scene and builds the physics world from it. The app keeps the world until Stop.
-    pub fn start(&self, play: &mut PlayModel, scene: &SceneModel) -> PhysicsWorld {
+    /// Saves a copy of the scene and builds what runs while playing from it (physics, scripts). The app keeps it until Stop.
+    pub fn start(&self, play: &mut PlayModel, scene: &SceneModel) -> PlayRuntime {
         let data = self.write(play);
 
         data.state = PlayState::Playing;
@@ -22,7 +24,7 @@ impl PlayController {
         data.accumulator = 0.0;
         data.last_event.clear();
 
-        PhysicsWorld::from_scene(scene.data(), PhysicsSettings::default())
+        PlayRuntime::new(scene.data())
     }
 
     pub fn toggle_pause(&self, play: &mut PlayModel) {
@@ -51,18 +53,32 @@ impl PlayController {
         data.last_event.clear();
     }
 
-    /// Moves time forward by `dt` seconds (in fixed steps) and puts the new positions into the scene.
-    /// `input` is what the keys say, every character follows it. Does nothing unless playing.
-    /// A very long frame is cut short (see `MAX_STEPS_PER_FRAME`).
-    pub fn advance(&self, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PhysicsWorld, dt: f32, input: PlayInput) -> Vec<PhysicsEvent> {
+    /// How the scripts see the clock right now.
+    fn script_time(play: &PlayModel, dt: f32, frame: u64) -> ScriptTime {
+        ScriptTime { delta: dt, fixed_delta: FIXED_STEP, elapsed: play.data().elapsed, frame }
+    }
+
+    /// Stops the game properly: scripts get OnApplicationQuit, OnDisable and OnDestroy, then the scene is put back.
+    pub fn finish(&self, play: &mut PlayModel, scene: &mut SceneModel, runtime: &mut PlayRuntime) {
+        let time = Self::script_time(play, 0.0, runtime.frame);
+
+        runtime.with_world(scene, time, |scripts, world| scripts.shutdown(world));
+        self.stop(play, scene);
+    }
+
+    /// Moves time forward by `dt` seconds and puts the new positions into the scene. Per fixed step: the scripts' FixedUpdate,
+    /// the physics step, the new positions into the scene, then the collision and trigger events to the scripts. Once per
+    /// frame: Update, LateUpdate and OnPreRender. `input` is what the keys say, every character follows it.
+    /// Does nothing unless playing. A very long frame is cut short (see `MAX_STEPS_PER_FRAME`).
+    pub fn advance(&self, play: &mut PlayModel, scene: &mut SceneModel, runtime: &mut PlayRuntime, dt: f32, input: PlayInput) -> Vec<PhysicsEvent> {
         if play.data().state != PlayState::Playing {
             return Vec::new();
         }
 
-        for character in world.characters() {
+        for character in runtime.physics.characters() {
             let wish = Vec3::new(input.x, 0.0, input.z).clamp_length_max(1.0) * WALK_SPEED;
 
-            world.set_character_input(&character, wish, input.jump.then_some(JUMP_SPEED));
+            runtime.physics.set_character_input(&character, wish, input.jump.then_some(JUMP_SPEED));
         }
 
         self.write(play).accumulator += dt.clamp(0.0, 0.1);
@@ -71,7 +87,15 @@ impl PlayController {
         let mut events = Vec::new();
 
         while play.data().accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME {
-            events.extend(world.step(FIXED_STEP));
+            let time = Self::script_time(play, dt, runtime.frame);
+
+            runtime.with_world(scene, time, |scripts, world| scripts.fixed_update(world));
+
+            let report = runtime.physics.step_report(FIXED_STEP);
+
+            self.apply_positions(scene, &runtime.physics);
+            runtime.with_world(scene, time, |scripts, world| scripts.deliver_physics(&report, world));
+            events.extend(report.events);
 
             let data = self.write(play);
 
@@ -85,9 +109,13 @@ impl PlayController {
             self.write(play).accumulator = 0.0;
         }
 
-        if steps > 0 {
-            self.apply_positions(scene, world);
-        }
+        let time = Self::script_time(play, dt, runtime.frame);
+
+        runtime.with_world(scene, time, |scripts, world| {
+            scripts.update(world);
+            scripts.render(world);
+        });
+        runtime.frame += 1;
 
         if let Some(last) = events.last() {
             let text = describe(scene.data(), last);
@@ -183,7 +211,7 @@ mod tests {
         }
     }
 
-    fn play_for(controller: &PlayController, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PhysicsWorld, seconds: f32) {
+    fn play_for(controller: &PlayController, play: &mut PlayModel, scene: &mut SceneModel, world: &mut PlayRuntime, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             controller.advance(play, scene, world, 1.0 / 60.0, PlayInput::default());
         }
@@ -248,7 +276,7 @@ mod tests {
     fn nothing_moves_unless_playing() {
         let (mut scene, _ids, cube) = scene_with_physics();
         let mut play = PlayModel::default();
-        let mut world = PhysicsWorld::from_scene(scene.data(), PhysicsSettings::default());
+        let mut world = PlayRuntime::new(scene.data());
         let start = height(&scene, &cube);
 
         play_for(&PlayController, &mut play, &mut scene, &mut world, 1.0);
@@ -412,5 +440,84 @@ mod tests {
             }
             other => panic!("expected a transform, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn scripts_run_in_play_mode_and_get_their_end_events_when_it_stops() {
+        use flux_engine::identity::IdController;
+        use flux_engine::scene::ScriptData;
+        use flux_engine::script_api::{LogLevel, ScriptApi};
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let hero = SceneController.create_object(&mut scene, &mut ids, "Hero", None).unwrap();
+        let script = IdController.new_uuid(&mut ids);
+
+        SceneController.add_component(&mut scene, &mut ids, &hero, ComponentData::Script(ScriptData::new(script, true))).unwrap();
+
+        let mut play = PlayModel::default();
+        let mut runtime = PlayController.start(&mut play, &scene);
+
+        // Nothing can run the script yet, and the log says so.
+        let first = runtime.take_logs();
+
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].level, LogLevel::Warning);
+        assert!(first[0].message.contains("no script host"), "{}", first[0].message);
+
+        // With a host for the script, its events come in the order of the lifecycle.
+        runtime.scripts.host_mut().register(script, |dispatch, api| api.log(LogLevel::Info, Some(dispatch.object), dispatch.event.name()));
+
+        for _ in 0..2 {
+            PlayController.advance(&mut play, &mut scene, &mut runtime, 1.0 / 60.0, PlayInput::default());
+        }
+
+        let events: Vec<String> = runtime.take_logs().into_iter().map(|line| line.message).collect();
+
+        assert_eq!(&events[0..4], ["Awake", "OnEnable", "Start", "FixedUpdate"]);
+        assert!(events.contains(&"Update".to_string()) && events.contains(&"LateUpdate".to_string()) && events.contains(&"OnPreRender".to_string()));
+
+        // Stop: the scripts are told, then the scene is put back.
+        PlayController.finish(&mut play, &mut scene, &mut runtime);
+
+        let ending: Vec<String> = runtime.take_logs().into_iter().map(|line| line.message).collect();
+
+        assert_eq!(ending, ["OnApplicationQuit", "OnDisable", "OnDestroy"]);
+        assert!(!in_play_mode(play.data()));
+    }
+
+    #[test]
+    fn a_script_that_moves_an_object_in_play_mode_is_undone_by_stop() {
+        use flux_engine::identity::IdController;
+        use flux_engine::scene::ScriptData;
+        use flux_engine::script_api::ScriptApi;
+
+        let mut ids = IdRegistryModel::default();
+        let mut scene = SceneController.create_scene(&mut ids, "Test");
+        let hero = SceneController.create_object(&mut scene, &mut ids, "Hero", None).unwrap();
+        let script = IdController.new_uuid(&mut ids);
+
+        SceneController.add_component(&mut scene, &mut ids, &hero, ComponentData::Script(ScriptData::new(script, true))).unwrap();
+
+        let before = scene.data().clone();
+        let mut play = PlayModel::default();
+        let mut runtime = PlayController.start(&mut play, &scene);
+
+        runtime.scripts.host_mut().register(script, |dispatch, api| {
+            if dispatch.event == flux_engine::lifecycle::LifecycleEvent::Update {
+                let at = api.position(&dispatch.object).unwrap();
+
+                api.set_position(&dispatch.object, SceneVec3::new(at.x + 1.0, at.y, at.z));
+            }
+        });
+
+        for _ in 0..5 {
+            PlayController.advance(&mut play, &mut scene, &mut runtime, 1.0 / 60.0, PlayInput::default());
+        }
+
+        assert_eq!(position(&scene, &hero).0, 5.0);
+
+        PlayController.finish(&mut play, &mut scene, &mut runtime);
+        assert_eq!(scene.data(), &before);
     }
 }

@@ -13,6 +13,9 @@ live). Press **Stop** and the scene is put back exactly as it was.
   instead of freezing.
 - After each frame the new positions and rotations of the bodies are written into the Transforms. A Transform holds a
   position and rotation inside its parent, so the world values are converted back (an object that moves under a parent works).
+- **Scripts** (`docs/SCRIPTING.md`) run in the order of the lifecycle: FixedUpdate before each physics step, collision and trigger
+  events after it, Update / LateUpdate once per frame, and OnDestroy when you stop. What they log shows in the **Console** panel.
+  Until the C# host exists, scripts do not run and the Console says so when Play starts.
 - **Characters** (objects with a CharacterBody, see `docs/PHYSICS.md`) follow the keys: **W A S D** or the **arrow keys** walk
   along X and Z (4 m/s, diagonals are not faster), **Space** jumps. Not while you are typing in a text box.
 - **Pause** freezes the game. **Resume** continues.

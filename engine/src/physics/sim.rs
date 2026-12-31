@@ -286,6 +286,16 @@ struct SimJoint {
     rest_length: f32,
 }
 
+/// What happened in one `step_report`: the changes, and what is touching right now (for the "stay" events of scripts).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepReport {
+    pub events: Vec<PhysicsEvent>,
+    /// Pairs of solid bodies that touch now.
+    pub touching: Vec<(AssetUuid, AssetUuid)>,
+    /// Pairs where something is inside a trigger now.
+    pub in_triggers: Vec<(AssetUuid, AssetUuid)>,
+}
+
 /// A walking character. Its body is a kinematic capsule that the controller moves.
 struct SimCharacter {
     body: usize,
@@ -729,6 +739,46 @@ impl PhysicsWorld {
     /// The first collider a ray hits right now.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32, include_triggers: bool) -> Option<RayHit> {
         raycast(&self.colliders(), origin, direction, max_distance, include_triggers)
+    }
+
+    /// Like `step`, and also lists everything that is touching or inside a trigger after the step.
+    pub fn step_report(&mut self, dt: f32) -> StepReport {
+        let events = self.step(dt);
+        let list = |pairs: &HashSet<Pair>| {
+            let mut sorted: Vec<&Pair> = pairs.iter().collect();
+
+            sorted.sort();
+            sorted.into_iter().map(|pair| (self.bodies[pair.0].object, self.bodies[pair.1].object)).collect::<Vec<_>>()
+        };
+
+        StepReport { touching: list(&self.touching), in_triggers: list(&self.inside_triggers), events }
+    }
+
+    /// Puts a body somewhere else, and turns it if `rotation` is given. Speeds are kept. For a 2D body the Z is its
+    /// own (given back when positions are read). For a character the controller is moved too. False if there is no such body.
+    pub fn teleport(&mut self, object: &AssetUuid, position: Vec3, rotation: Option<Quat>) -> bool {
+        let Some(index) = self.index_of(object) else {
+            return false;
+        };
+        let body = &mut self.bodies[index];
+
+        match body.plane {
+            Some(_) => {
+                body.plane = Some(position.z);
+                body.position = Vec3::new(position.x, position.y, 0.0);
+            }
+            None => body.position = position,
+        }
+
+        if let Some(turn) = rotation {
+            body.rotation = turn;
+        }
+
+        if let Some(character) = self.characters.iter_mut().find(|character| character.body == index) {
+            character.controller.set_position(position);
+        }
+
+        true
     }
 
     /// Moves time forward by `dt` seconds and returns what started or stopped touching.
@@ -2170,5 +2220,59 @@ mod tests {
         assert_eq!(world.angular_velocity(&object).unwrap().x, 0.0);
         assert_eq!(world.angular_velocity(&object).unwrap().y, 0.0);
         assert!(world.body_position(&object).unwrap().x > 0.5);
+    }
+
+    // ----- reports and teleporting -----
+
+    #[test]
+    fn a_step_report_lists_what_touches_and_what_is_inside_a_trigger() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+        let ground = floor(&mut world, 0.5);
+        let zone_shape = WorldCollider { size: Vec3::new(4.0, 2.0, 4.0), trigger: true, ..collider(ColliderShape::Box, Vec3::ZERO) };
+        let zone = add(&mut world, immovable(BodyKind::Static), Vec3::new(0.0, 1.0, 0.0), zone_shape);
+        let ball = add(&mut world, dynamic(), Vec3::new(0.0, 0.5, 0.0), collider(ColliderShape::Sphere, Vec3::ZERO));
+        let mut last = StepReport::default();
+
+        for _ in 0..30 {
+            last = world.step_report(FRAME);
+        }
+
+        // The ball lies on the floor, inside the zone.
+        assert!(last.touching.iter().any(|pair| [pair.0, pair.1].contains(&ground) && [pair.0, pair.1].contains(&ball)), "{last:?}");
+        assert!(last.in_triggers.iter().any(|pair| [pair.0, pair.1].contains(&zone) && [pair.0, pair.1].contains(&ball)), "{last:?}");
+    }
+
+    #[test]
+    fn a_teleported_body_is_where_it_was_sent_and_keeps_its_speed() {
+        let mut world = PhysicsWorld::new(PhysicsSettings { gravity: Vec3::ZERO, ..Default::default() });
+        let ball = add(&mut world, dynamic(), Vec3::ZERO, collider(ColliderShape::Sphere, Vec3::ZERO));
+
+        world.set_velocity(&ball, Vec3::new(2.0, 0.0, 0.0));
+        assert!(world.teleport(&ball, Vec3::new(10.0, 5.0, 0.0), None));
+        run(&mut world, 1.0);
+
+        assert!((world.body_position(&ball).unwrap() - Vec3::new(12.0, 5.0, 0.0)).length() < 0.05);
+        assert!(!world.teleport(&id(), Vec3::ZERO, None));
+
+        // Turned too, when asked.
+        world.teleport(&ball, Vec3::ZERO, Some(Quat::from_rotation_y(1.0)));
+        assert!(world.rotation(&ball).unwrap().angle_between(Quat::from_rotation_y(1.0)) < 1e-4);
+    }
+
+    #[test]
+    fn a_teleported_character_stays_where_it_was_sent() {
+        let mut world = PhysicsWorld::new(PhysicsSettings::default());
+
+        floor(&mut world, 0.5);
+
+        let hero = walker(&mut world, Vec3::new(0.0, 1.0, 0.0));
+
+        run(&mut world, 0.5);
+        world.teleport(&hero, Vec3::new(5.0, 1.0, 5.0), None);
+        run(&mut world, 0.5);
+
+        let position = world.body_position(&hero).unwrap();
+
+        assert!(near(position.x, 5.0, 0.05) && near(position.z, 5.0, 0.05) && near(position.y, 1.0, 0.03), "{position:?}");
     }
 }

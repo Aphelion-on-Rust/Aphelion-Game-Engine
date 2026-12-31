@@ -23,4 +23,5 @@ pub mod math;
 pub mod physics;
 pub mod prefab;
 pub mod scene;
+pub mod script_api;
 pub mod time;

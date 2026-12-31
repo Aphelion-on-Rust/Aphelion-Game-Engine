@@ -2,6 +2,12 @@
 
 The C# method name is the event name. Scripts only need to write the ones they use.
 
+## Scripts and the host
+
+A `ScriptHost` calls the script method for every `Dispatch`: `invoke(&mut self, dispatch, api)`. The `api` is what the script can do
+(`docs/SCRIPTING.md`). `ScriptSession` runs this lifecycle for any host and delivers physics events (collisions and triggers) to the
+scripts of both objects; `ScriptRunner` is the same thing for a game loop that owns its scene.
+
 ## Order inside a frame
 
 ```

@@ -5,7 +5,7 @@ use eframe::egui;
 /// Panels whose real content arrives in a later step.
 pub fn show(ui: &mut egui::Ui, panel: PanelKind) {
     let note = match panel {
-        PanelKind::Console => "Log output will appear here.",
+        PanelKind::Console => "",
         PanelKind::Animator | PanelKind::Timeline => "Animation tools arrive in step 11.",
         PanelKind::Terrain => "The terrain tool arrives in step 14.",
         PanelKind::Profiler => "Performance numbers will appear here.",

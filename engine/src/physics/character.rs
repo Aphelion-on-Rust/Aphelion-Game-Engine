@@ -88,6 +88,12 @@ impl CharacterController {
         self.position
     }
 
+    /// Puts the character somewhere else (a teleport). It stops falling.
+    pub fn set_position(&mut self, position: Vec3) {
+        self.position = position;
+        self.velocity_y = 0.0;
+    }
+
     pub fn grounded(&self) -> bool {
         self.grounded
     }
